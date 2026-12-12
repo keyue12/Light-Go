@@ -126,6 +126,13 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
           <button data-v="0">L</button><button data-v="1" class="on">M</button><button data-v="2">H</button>
         </div>
       </div>
+      <div class="grp"><label>形状</label>
+        <div class="seg" data-g="ratio">
+          <button data-v="100">1:1</button><button data-v="133">4:3</button>
+          <button data-v="160">16:10</button><button data-v="178" class="on">16:9</button>
+          <button data-v="233">21:9</button>
+        </div>
+      </div>
       <div class="grp"><label>帧率</label>
         <select id="fps">
           <option>15</option><option>24</option><option selected>30</option>
@@ -170,13 +177,18 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
   <div id="rview">
     <video id="video" playsinline muted autoplay></video>
     <canvas id="overlay"></canvas>
+    <input type="file" id="vfile" accept="video/*" hidden>
     <div id="rhint"></div>
     <div id="rfiles"></div>
     <div id="rstart">
       <h2>扫描屏幕上的动态码</h2>
       <p>把摄像头对准发送端屏幕，让整个码落在取景框里。发送端一直在循环播放，中途加入也行，缺的帧下一轮会自动补上。</p>
       <p style="color:#e8c26a;font-size:11.5px">手机上必须用 https 链接打开才能调用摄像头（iOS/Android 都限制）。</p>
-      <button class="btn primary" id="btnCam" style="padding:10px 22px;font-size:13px">打开摄像头</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+        <button class="btn primary" id="btnCam" style="padding:10px 22px;font-size:13px">打开摄像头</button>
+        <button class="btn" id="btnVid" style="padding:10px 18px;font-size:13px">上传视频</button>
+      </div>
+      <p style="font-size:11.5px;color:#7c8794;margin-top:2px">没 https 开不了摄像头？用手机原生相机把发送端屏幕拍一段视频（拍满两三个循环更稳），回来在这里传上去，离线逐帧解析。</p>
       <p id="rerr" style="color:#ff9c9c"></p>
     </div>
   </div>
@@ -319,19 +331,22 @@ var CORE = (function () {
   var EC_NAME = ['L', 'M', 'H'];
   var META_TAIL = 2;                  // 末尾 2 帧放元数据（文件名 + SHA-256）
 
-  /* ---------------- 布局 ---------------- */
-  var LAYOUTS = {};
-  function layout(size, bits) {
+  /* ---------------- 布局（W×H，允许长方形） ---------------- */
+  var LAYOUTS = {}, LAYOUT_N = 0;
+  var HDR_ROWS = 2, HDR_COLS = 12;      /* 亮度头 24 格，永远黑白 */
+  var MAX_SIDE = 144;                   /* 头里 W-17 / H-17 各占 7 bit */
+
+  function layout(W, H, bits) {
     var P = 1 << bits;
-    var key = size + '_' + P;
+    var key = W + "x" + H + "_" + P;
     if (LAYOUTS[key]) return LAYOUTS[key];
-    var grid = new Uint8Array(size * size), resv = new Uint8Array(size * size);
+    var grid = new Uint8Array(W * H), resv = new Uint8Array(W * H);
     function set(x, y, v) {
-      if (x < 0 || y < 0 || x >= size || y >= size) return;
-      grid[y * size + x] = v; resv[y * size + x] = 1;
+      if (x < 0 || y < 0 || x >= W || y >= H) return;
+      grid[y * W + x] = v; resv[y * W + x] = 1;
     }
-    /* 三个定位符 7x7 */
-    var fp = [[0, 0], [size - 7, 0], [0, size - 7]];
+    /* 三点定位：左上 / 右上 / 左下；第四角靠右下角标找回 */
+    var fp = [[0, 0], [W - 7, 0], [0, H - 7]];
     for (var f = 0; f < 3; f++) {
       var ox = fp[f][0], oy = fp[f][1];
       for (var y = 0; y < 7; y++) for (var x = 0; x < 7; x++) {
@@ -342,32 +357,43 @@ var CORE = (function () {
     /* 分隔符 */
     for (var i = 0; i < 8; i++) {
       set(i, 7, 1); set(7, i, 1);
-      set(size - 8 + i, 7, 1); set(size - 8, i, 1);
-      set(i, size - 8, 1); set(7, size - 8 + i, 1);
+      set(W - 8 + i, 7, 1); set(W - 8, i, 1);
+      set(i, H - 8, 1); set(7, H - 8 + i, 1);
     }
-    /* 时序线 */
-    for (var t = 8; t < size - 8; t++) {
-      var v = (t % 2 === 0) ? 0 : 1;
-      set(t, 6, v); set(6, t, v);
-    }
-    /* 亮度头：row 8, col 8..23 —— 16 bit，永远黑白 */
-    for (var h = 0; h < 16; h++) set(8 + h, 8, 1);
-    /* 校准色块：rows size-8 / size-7，每个颜色 2 格 */
-    for (var c = 0; c < P; c++) { set(8 + c, size - 8, c); set(8 + c, size - 7, c); }
-    /* 右下角标 5x5 */
+    /* 时序线：横竖各一条，接收端靠数跳变直接量出 W / H */
+    for (var t = 8; t < W - 8; t++) set(t, 6, (t % 2 === 0) ? 0 : 1);
+    for (var t2 = 8; t2 < H - 8; t2++) set(6, t2, (t2 % 2 === 0) ? 0 : 1);
+    /* 亮度头：rows 8..9, cols 8..19，只写黑白 */
+    for (var hr = 0; hr < HDR_ROWS; hr++)
+      for (var hc = 0; hc < HDR_COLS; hc++) set(8 + hc, 8 + hr, 1);
+    /* 校准色块：rows H-8 / H-7，每个颜色 2 格 */
+    for (var c = 0; c < P; c++) { set(8 + c, H - 8, c); set(8 + c, H - 7, c); }
+    /* 右下角标 5×5 */
     for (var ay = 0; ay < 5; ay++) for (var ax = 0; ax < 5; ax++) {
       var d2 = (ax === 0 || ax === 4 || ay === 0 || ay === 4) || (ax === 2 && ay === 2);
-      set(size - 9 + ax, size - 9 + ay, d2 ? 0 : 1);
+      set(W - 9 + ax, H - 9 + ay, d2 ? 0 : 1);
     }
     var data = [];
-    for (var yy = 0; yy < size; yy++) for (var xx = 0; xx < size; xx++)
-      if (!resv[yy * size + xx]) data.push(yy * size + xx);
-    var o = { size: size, grid: grid, resv: resv, data: data, P: P, base: grid };
+    for (var yy = 0; yy < H; yy++) for (var xx = 0; xx < W; xx++)
+      if (!resv[yy * W + xx]) data.push(yy * W + xx);
+    var o = { W: W, H: H, grid: grid, resv: resv, data: data, P: P, base: grid };
+    if (LAYOUT_N++ > 400) { LAYOUTS = {}; LAYOUT_N = 0; }
     LAYOUTS[key] = o;
     return o;
   }
 
   function minVersion(bits) { return Math.max(2, Math.ceil((1 << bits) / 4)); }
+  function minSide(bits) { return 17 + 4 * minVersion(bits); }
+
+  /* 短边 + 宽高比 → W/H，双轴都裁到合法范围 */
+  function dimsFor(shortSide, ratio, bits) {
+    var mn = minSide(bits);
+    var H = Math.max(mn, Math.min(MAX_SIDE, Math.round(shortSide)));
+    var W = Math.round(H * ratio);
+    if (W > MAX_SIDE) { W = MAX_SIDE; H = Math.max(mn, Math.round(W / ratio)); }
+    if (W < mn) { W = mn; H = Math.max(mn, Math.round(W / ratio)); }
+    return { W: W, H: H };
+  }
 
   /* RS 单码字最长 255，超长时切分为多块，消息区连续、校验区连续 */
   function rsParams(totalBytes, ecIdx) {
@@ -390,28 +416,28 @@ var CORE = (function () {
     };
   }
 
-  function capacity(version, bits, ecIdx) {
-    var size = 4 * version + 17;
-    var lay = layout(size, bits);
+  function capacity(W, H, bits, ecIdx) {
+    var lay = layout(W, H, bits);
     var capBits = lay.data.length * bits;
     var totalBytes = Math.floor(capBits / 8);
     var R = rsParams(totalBytes, ecIdx);
     return {
-      size: size, lay: lay, totalBytes: totalBytes, parity: R.totalParity,
+      W: W, H: H, lay: lay, totalBytes: totalBytes, parity: R.totalParity,
       msgBytes: R.msgBytes, prm: R, plenMax: Math.max(0, R.msgBytes - 12)
     };
   }
 
-  function lumaHeader(version, bits, ecIdx) {
-    var v6 = (version - 1) & 63, cc = (bits - 1) & 3, ec = ecIdx & 3;
-    var crc = ((v6 * 7 + cc * 13 + ec * 29) ^ 0x2A) & 63;
-    return (v6 << 10) | (cc << 8) | (ec << 6) | crc;
+  /* 24 bit 亮度头：W-17(7) | H-17(7) | 色深(2) | 纠错(2) | crc(6) */
+  function hdrValue(W, H, bits, ecIdx) {
+    var w7 = (W - 17) & 127, h7 = (H - 17) & 127, cc = (bits - 1) & 3, e = ecIdx & 3;
+    var crc = ((w7 * 5 + h7 * 11 + cc * 13 + e * 29) ^ 0x2A) & 63;
+    return (((((w7 << 7) | h7) << 4) | (cc << 2) | e) << 6) | crc;
   }
 
   /* 生成某一帧的色块索引矩阵 */
-  function buildGrid(version, bits, ecIdx, header, payload) {
-    var cap = capacity(version, bits, ecIdx);
-    var lay = cap.lay, size = cap.size;
+  function buildGrid(W, H, bits, ecIdx, header, payload) {
+    var cap = capacity(W, H, bits, ecIdx);
+    var lay = cap.lay;
     var grid = Uint8Array.from(lay.base);
     var msg = new Uint8Array(cap.msgBytes);
     var plen = Math.min(payload ? payload.length : 0, cap.plenMax);
@@ -435,14 +461,14 @@ var CORE = (function () {
     }
 
     /* 亮度头 */
-    var hv = lumaHeader(version, bits, ecIdx);
-    for (var h = 0; h < 16; h++) {
-      var bit = (hv >> (15 - h)) & 1;
-      grid[8 * size + (8 + h)] = bit ? 0 : 1;
+    var hv = hdrValue(W, H, bits, ecIdx);
+    for (var h = 0; h < HDR_ROWS * HDR_COLS; h++) {
+      var bit = (hv >> (HDR_ROWS * HDR_COLS - 1 - h)) & 1;
+      grid[(8 + ((h / HDR_COLS) | 0)) * W + (8 + (h % HDR_COLS))] = bit ? 0 : 1;
     }
 
-    var data = lay.data, nb = data.length, bitPos = 0, maxBit = cap.totalBytes * 8;
-    for (var i = 0; i < nb; i++) {
+    var data = lay.data, nb2 = data.length, bitPos = 0, maxBit = cap.totalBytes * 8;
+    for (var k = 0; k < nb2; k++) {
       var val = 0;
       for (var b = 0; b < bits; b++) {
         var p = bitPos + b;
@@ -450,28 +476,29 @@ var CORE = (function () {
         val = (val << 1) | bitv;
       }
       bitPos += bits;
-      grid[data[i]] = val;
+      grid[data[k]] = val;
     }
-    return { grid: grid, cap: cap, size: size };
+    return { grid: grid, cap: cap, W: W, H: H };
   }
-
   /* ---------------- 渲染 ---------------- */
-  function drawGrid(ctx, grid, size, bits, cell, quiet) {
+  function drawGrid(ctx, grid, W, H, bits, cell, quiet) {
     var pal = PALETTES[bits], q = quiet === undefined ? 4 : quiet;
-    var W = (size + q * 2) * cell;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, W, W);
-    for (var y = 0; y < size; y++) {
-      for (var x = 0; x < size; x++) {
-        var v = grid[y * size + x];
-        ctx.fillStyle = pal[v] || '#000';
-        ctx.fillRect((x + q) * cell, (y + q) * cell, cell, cell);
+    var cw = (W + q * 2) * cell, ch = (H + q * 2) * cell;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, cw, ch);
+    for (var y = 0; y < H; y++) {
+      var row = y * W, py = (y + q) * cell, px = q * cell;
+      var runV = grid[row], runLen = 1;
+      for (var x = 1; x <= W; x++) {
+        var v = (x < W) ? grid[row + x] : -1;
+        if (v === runV && x < W) { runLen++; continue; }
+        ctx.fillStyle = pal[runV] || "#000";
+        ctx.fillRect(px, py, runLen * cell, cell);
+        px += runLen * cell; runV = v; runLen = 1;
       }
     }
-    ctx.fillStyle = '#ffffff';
-    return W;
+    return { w: cw, h: ch };
   }
-
   /* ---------------- 二值化（分块自适应） ---------------- */
   function binarize(gray, w, h) {
     var bs = 8, bw = (w + bs - 1) / bs | 0, bh = (h + bs - 1) / bs | 0;
@@ -574,37 +601,43 @@ var CORE = (function () {
     }
     return { s: best / 49, a: bestA };
   }
-  /* 沿时序线数黑白跳变，直接测出版本（不依赖模块尺寸估计） */
-  function versionFromTiming(bin, w, h, TL, TR, BL, ms) {
-    var ex = TR.x - TL.x, ey = TR.y - TL.y, d1 = Math.hypot(ex, ey);
-    var fx = BL.x - TL.x, fy = BL.y - TL.y, d2 = Math.hypot(fx, fy);
-    if (d1 < 8 || d2 < 8) return 0;
-    ex /= d1; ey /= d1; fx /= d2; fy /= d2;
-    var counts = [], k, i;
-    for (k = -1; k <= 1; k++) {
-      var off = k * 0.3 * ms;
-      var sx = TL.x + 3 * ms * fx + 5.2 * ms * ex + off * fx;
-      var sy = TL.y + 3 * ms * fy + 5.2 * ms * ey + off * fy;
-      var gx = TR.x + 3 * ms * fx - 5.2 * ms * ex + off * fx;
-      var gy = TR.y + 3 * ms * fy - 5.2 * ms * ey + off * fy;
-      var steps = Math.round(Math.hypot(gx - sx, gy - sy) * 2);
-      if (steps < 20) continue;
-      var prev = -1, cnt = 0, good = true;
-      for (i = 0; i <= steps; i++) {
+  /* 沿两条时序线数黑白跳变，直接量出模块数（与模块尺寸估计无关） */
+  function dimsFromTiming(bin, w, h, TL, TR, BL, ms) {
+    function count(A, B, ox, oy) {
+      var dx = B.x - A.x, dy = B.y - A.y, len = Math.hypot(dx, dy);
+      if (len < 16) return 0;
+      var steps = Math.round(len / Math.max(1, ms) * 5);
+      if (steps < 48) steps = 48;
+      if (steps > 4000) steps = 4000;
+      var sx = A.x + ox, sy = A.y + oy;
+      var prev = -1, cnt = 0, last = -1, run = 0;
+      for (var i = 0; i <= steps; i++) {
         var t = i / steps;
-        var px = Math.round(sx + (gx - sx) * t), py = Math.round(sy + (gy - sy) * t);
-        if (px < 0 || py < 0 || px >= w || py >= h) { good = false; break; }
+        var px = Math.round(sx + dx * t), py = Math.round(sy + dy * t);
+        if (px < 0 || py < 0 || px >= w || py >= h) return 0;
         var v = bin[py * w + px];
-        if (prev >= 0 && v !== prev) cnt++;
-        prev = v;
+        if (v === last) run++; else { last = v; run = 1; }
+        if (run >= 2) {
+          if (prev >= 0 && v !== prev) cnt++;
+          prev = v;
+        }
       }
-      if (good) counts.push(cnt);
+      return cnt;
     }
-    if (!counts.length) return 0;
-    counts.sort(function (p, q) { return p - q; });
-    return Math.round(counts[counts.length >> 1] / 4);
+    var ux = TR.x - TL.x, uy = TR.y - TL.y, ul = Math.hypot(ux, uy) || 1;
+    var vx = BL.x - TL.x, vy = BL.y - TL.y, vl = Math.hypot(vx, vy) || 1;
+    /* 模块尺寸估计会被旋转/噪声带偏，偏移量扫几档，取跳变最多的那一条 */
+    var ks = [3, 2.5, 3.5, 2, 4, 4.5, 5], cH = 0, cV = 0;
+    for (var i2 = 0; i2 < ks.length; i2++) {
+      var k = ks[i2];
+      var a1 = count(TL, TR, vx / vl * k * ms, vy / vl * k * ms);
+      if (a1 > cH) cH = a1;
+      var a2 = count(TL, BL, ux / ul * k * ms, uy / ul * k * ms);
+      if (a2 > cV) cV = a2;
+    }
+    /* 整行跳变数 = (W-17) + 4（两侧分隔符各 1） */
+    return { W: cH ? cH + 13 : 0, H: cV ? cV + 13 : 0 };
   }
-
   function findFinders(bin, w, h) {
     var cands = [];
     for (var y = 0; y < h; y++) {
@@ -694,11 +727,11 @@ var CORE = (function () {
       }
     };
   }
-  function projector(TL, TR, BR, BL, size) {
+  function projector(TL, TR, BR, BL, W, H) {
     var t = squareToQuad(TL, TR, BR, BL);
     if (!t) return null;
-    var d = size - 7;
-    return function (mx, my) { return t.map((mx - 3) / d, (my - 3) / d); };
+    var dx = W - 7, dy = H - 7;
+    return function (mx, my) { return t.map((mx - 3) / dx, (my - 3) / dy); };
   }
 
   function sampleBin(bin, w, h, px, py) {
@@ -719,38 +752,36 @@ var CORE = (function () {
     return [r / n, g / n, b / n];
   }
 
-  function readLumaHeader(bin, w, h, map, size) {
-    var bits = 0;
-    for (var i = 0; i < 16; i++) {
-      var p = map(8 + i, 8);
-      var v = sampleBin(bin, w, h, p.x, p.y);
-      if (v < 0) return null;
-      bits = (bits << 1) | (v ? 1 : 0);   /* 1=黑 */
+  function readLumaHeader(bin, w, h, map) {
+    var v = 0, N = HDR_ROWS * HDR_COLS;
+    for (var i = 0; i < N; i++) {
+      var p = map(8 + (i % HDR_COLS), 8 + ((i / HDR_COLS) | 0));
+      var sv = sampleBin(bin, w, h, p.x, p.y);
+      if (sv < 0) return null;
+      v = (v << 1) | (sv ? 1 : 0);          /* 1 = 黑 */
     }
-    /* bits: b15..b0 对应 h 位 0..15 顺序（i=0 是 MSB） */
-    var v6 = (bits >> 10) & 63, cc = (bits >> 8) & 3, ec = (bits >> 6) & 3, crc = bits & 63;
-    var want = ((v6 * 7 + cc * 13 + ec * 29) ^ 0x2A) & 63;
-    if (crc !== want) return null;
-    return { version: v6 + 1, bits: cc + 1, ec: ec & 3 };
+    var w7 = (v >> 17) & 127, h7 = (v >> 10) & 127, cc = (v >> 8) & 3, e = (v >> 6) & 3, crc = v & 63;
+    if (crc !== (((w7 * 5 + h7 * 11 + cc * 13 + e * 29) ^ 0x2A) & 63)) return null;
+    return { W: w7 + 17, H: h7 + 17, bits: cc + 1, ec: e };
   }
 
   /* 右下角标定位：定出第 4 个角点（灰度平方差，两级搜索） */
-  function findBR(gray, w, h, TL, TR, BL, size) {
+  function findBR(gray, w, h, TL, TR, BL, W, H) {
     var pred = { x: TR.x + BL.x - TL.x, y: TR.y + BL.y - TL.y };
-    var ms = (Math.hypot(TR.x - TL.x, TR.y - TL.y) + Math.hypot(BL.x - TL.x, BL.y - TL.y)) / (2 * (size - 7));
-    if (!(ms > 1)) ms = Math.max(2, Math.hypot(TR.x - TL.x, TR.y - TL.y) / Math.max(1, size - 7));
-    var dk = 0, lt = 255;
+    var ms = (Math.hypot(TR.x - TL.x, TR.y - TL.y) / Math.max(1, W - 7) +
+              Math.hypot(BL.x - TL.x, BL.y - TL.y) / Math.max(1, H - 7)) / 2;
+    if (!(ms > 1)) ms = 2;
     var cx0 = Math.max(1, Math.min(w - 2, Math.round(TL.x)));
     var cy0 = Math.max(1, Math.min(h - 2, Math.round(TL.y)));
     var lx = Math.max(1, Math.min(w - 2, Math.round(TL.x + ms * 2.2)));
-    dk = gray[cy0 * w + cx0]; lt = gray[cy0 * w + lx];
+    var dk = gray[cy0 * w + cx0], lt = gray[cy0 * w + lx];
     if (!(lt > dk + 12)) { dk = 0; lt = 255; }
     function score(br) {
-      var mp = projector(TL, TR, br, BL, size);
+      var mp = projector(TL, TR, br, BL, W, H);
       if (!mp) return 1e12;
       var sum = 0;
       for (var ay = 0; ay < 5; ay++) for (var ax = 0; ax < 5; ax++) {
-        var p = mp(size - 9 + ax, size - 9 + ay);
+        var p = mp(W - 9 + ax, H - 9 + ay);
         var px = Math.round(p.x), py = Math.round(p.y);
         if (px < 1 || py < 1 || px >= w - 1 || py >= h - 1) return 1e12;
         var want = ((ax === 0 || ax === 4 || ay === 0 || ay === 4) || (ax === 2 && ay === 2)) ? dk : lt;
@@ -776,7 +807,6 @@ var CORE = (function () {
     if (s2.br && s2.s < s0) return { br: s2.br, s: s2.s, s0: s0 };
     return { br: pred, s: s0, s0: s0 };
   }
-
   function decodeFrame(img, w, h, debug) {
     var gray = new Uint8Array(w * h), i, x, y;
     var src = img;
@@ -808,7 +838,7 @@ var CORE = (function () {
       var v1 = { x: B.x - A.x, y: B.y - A.y }, v2 = { x: C.x - A.x, y: C.y - A.y };
       var l1 = Math.hypot(v1.x, v1.y), l2 = Math.hypot(v2.x, v2.y);
       if (l1 < 8 || l2 < 8) continue;
-      if (Math.abs(l1 - l2) / Math.max(l1, l2) > 0.45) continue;
+      if (Math.max(l1, l2) / Math.min(l1, l2) > 3.2) continue;
       var cosA = (v1.x * v2.x + v1.y * v2.y) / (l1 * l2);
       if (Math.abs(cosA) > 0.3) continue;
       var cross = v1.x * v2.y - v1.y * v2.x;
@@ -832,56 +862,65 @@ var CORE = (function () {
     function attemptTriple(tp, dbg) {
       var TL = tp.TL, TR = tp.TR, BL = tp.BL;
       var ms = (TL.msx + TL.msy + TR.msx + TR.msy + BL.msx + BL.msy) / 6;
-      var BRcached = null;
       if (!(ms > 1)) return null;
       var msR = ms * Math.cos(tp.ang || 0);
       if (!(msR > 1)) msR = ms;
       var d1 = Math.hypot(TR.x - TL.x, TR.y - TL.y), d2 = Math.hypot(BL.x - TL.x, BL.y - TL.y);
-      var estV = Math.round(((d1 + d2) / (2 * msR) + 7 - 17) / 4);
-      var vTime = versionFromTiming(bin, w, h, TL, TR, BL, msR);
-      var order = [estV, vTime, vTime - 1, vTime + 1, estV - 1, estV + 1, estV - 2, estV + 2,
-                   vTime - 2, vTime + 2, estV - 3, estV + 3, estV - 4, estV + 4];
-      if (estV < 1 || estV > 40) estV = Math.max(1, Math.min(40, estV));
-      var tried = {}, vers = [], oi, ov;
-      for (oi = 0; oi < order.length; oi++) {
-        ov = order[oi];
-        if (ov < 1 || ov > 40 || tried[ov]) continue;
-        tried[ov] = 1; vers.push(ov);
-      }
-      var BR = null;
-      if (BRcached === null) {
-        var sz0 = 4 * (estV >= 1 && estV <= 40 ? estV : 12) + 17;
-        var brr = findBR(gray, w, h, TL, TR, BL, sz0);
-        BRcached = brr.br;
-        if (dbg) dbg.anchor = Math.round(brr.s);
-      }
-      BR = BRcached;
-      if (dbg) { dbg.stage = 'geom'; dbg.estV = estV; }
-      var pass, hi, vv, size, mp, hd;
-      for (pass = 0; pass < 2; pass++) {
-        for (hi = 0; hi < vers.length; hi++) {
-          vv = vers[hi]; size = 4 * vv + 17;
-          mp = projector(TL, TR, BR, BL, size);
-          if (!mp) continue;
-          hd = readLumaHeader(bin, w, h, mp, size);
-          if (dbg && pass === 0) dbg['hdr' + vv] = hd;
-          if (!hd) continue;
-          if (pass === 0 && hd.version !== vv) continue;
-          var res = tryDecode(img, bin, gray, w, h, TL, TR, BL, size, hd, dbg, BR);
-          if (res) return res;
+      var eW = Math.round(d1 / msR + 7), eH = Math.round(d2 / msR + 7);
+      var td = dimsFromTiming(bin, w, h, TL, TR, BL, msR);
+      if (dbg) { dbg.stage = "geom"; dbg.estW = eW; dbg.estH = eH; dbg.tW = td.W; dbg.tH = td.H; }
+
+      function cands(est, tim) {
+        var base = tim > 0 ? tim : est;
+        var seq = [base, est, base - 1, base + 1, est - 1, est + 1, base - 2, base + 2,
+                   base - 3, base + 3, base - 4, base + 4, base - 6, base + 6];
+        var out = [], seen = {};
+        for (var i = 0; i < seq.length; i++) {
+          var c = seq[i];
+          if (!(c >= 25 && c <= MAX_SIDE)) continue;
+          if (seen[c]) continue;
+          seen[c] = 1; out.push(c);
         }
+        return out;
+      }
+      var cw = cands(eW, td.W), ch = cands(eH, td.H);
+      if (!cw.length || !ch.length) return null;
+
+      function scan(BRpoint) {
+        for (var wi = 0; wi < cw.length; wi++) {
+          for (var hi = 0; hi < ch.length; hi++) {
+            var W = cw[wi], H = ch[hi];
+            var mp = projector(TL, TR, BRpoint, BL, W, H);
+            if (!mp) continue;
+            var hd = readLumaHeader(bin, w, h, mp);
+            if (!hd || hd.W !== W || hd.H !== H) continue;
+            var res = tryDecode(img, bin, gray, w, h, TL, TR, BL, W, H, hd, dbg, BRpoint);
+            if (res) return res;
+          }
+        }
+        return null;
+      }
+
+      var brr = findBR(gray, w, h, TL, TR, BL, cw[0], ch[0]);
+      if (dbg) dbg.anchor = Math.round(brr.s);
+      var got = scan(brr.br);
+      if (got) return got;
+      /* 头没读到 → 用次优尺寸再定一次角点，重扫一遍 */
+      var br2 = findBR(gray, w, h, TL, TR, BL, cw[1] || cw[0], ch[1] || ch[0]);
+      if (br2.br) {
+        var got2 = scan(br2.br);
+        if (got2) return got2;
       }
       return null;
     }
   }
 
-  function tryDecode(img, bin, gray, w, h, TL, TR, BL, size, hd, debug, BRx) {
+  function tryDecode(img, bin, gray, w, h, TL, TR, BL, W, H, hd, debug, BRx) {
     var bits = hd.bits, P = 1 << bits;
-    var lay = layout(size, bits);
+    var lay = layout(W, H, bits);
     var capBits = lay.data.length * bits;
     var totalBytes = Math.floor(capBits / 8);
     var R = rsParams(totalBytes, hd.ec);
-    var parity = R.totalParity;
     var msgBytes = R.msgBytes;
 
     function decodeBlocks(cw) {
@@ -898,87 +937,74 @@ var CORE = (function () {
       return out;
     }
 
-    var candBR = [
-      { x: TR.x + BL.x - TL.x, y: TR.y + BL.y - TL.y },
-      null
-    ];
-    var candBR = [BRx || { x: TR.x + BL.x - TL.x, y: TR.y + BL.y - TL.y }];
-    var ms = (Math.hypot(TR.x - TL.x, TR.y - TL.y) + Math.hypot(BL.x - TL.x, BL.y - TL.y)) / (2 * (size - 7));
-    for (var ci = 0; ci < candBR.length; ci++) {
-      var bbr = candBR[ci];
-      if (!bbr) continue;
-      var map = projector(TL, TR, bbr, BL, size);
-      if (!map) continue;
+    var bbr = BRx || { x: TR.x + BL.x - TL.x, y: TR.y + BL.y - TL.y };
+    var ms = (Math.hypot(TR.x - TL.x, TR.y - TL.y) / Math.max(1, W - 7) +
+              Math.hypot(BL.x - TL.x, BL.y - TL.y) / Math.max(1, H - 7)) / 2;
+    var map = projector(TL, TR, bbr, BL, W, H);
+    if (!map) return null;
 
-      /* 校准色块 */
-      var obs = [], kk;
-      for (kk = 0; kk < P; kk++) {
-        var p1 = map(8 + kk, size - 8), p2 = map(8 + kk, size - 7);
-        var c1 = sampleRGB(img, w, h, p1.x, p1.y, ms * 0.24);
-        var c2 = sampleRGB(img, w, h, p2.x, p2.y, ms * 0.24);
-        if (!c1 || !c2) { obs = null; break; }
-        obs.push([(c1[0] + c2[0]) / 2, (c1[1] + c2[1]) / 2, (c1[2] + c2[2]) / 2]);
-      }
-      if (debug) { debug.stage='chips'; debug.chips=1; }
-      if (!obs) continue;
-      var bk = obs[0], wh = obs[1];
-      var sc = [0, 1, 2].map(function (t) { return Math.max(24, wh[t] - bk[t]); });
-      function norm(c) {
-        return [Math.max(0, Math.min(1, (c[0] - bk[0]) / sc[0])),
-                Math.max(0, Math.min(1, (c[1] - bk[1]) / sc[1])),
-                Math.max(0, Math.min(1, (c[2] - bk[2]) / sc[2]))];
-      }
-      var nobs = obs.map(norm);
-
-      var data = lay.data, nb = data.length;
-      var maxBit = totalBytes * 8;
-      var cw = new Uint8Array(totalBytes + 2);
-      var bitPos = 0, bad = 0;
-      for (var i = 0; i < nb && bitPos < maxBit; i++) {
-        var cellIdx = data[i];
-        var mx = cellIdx % size, my = (cellIdx / size) | 0;
-        var pt = map(mx, my);
-        var rgb = sampleRGB(img, w, h, pt.x, pt.y, ms * 0.20);
-        if (!rgb) { bitPos += bits; continue; }
-        var nc = norm(rgb);
-        var bi = 0, bd = Infinity;
-        for (kk = 0; kk < P; kk++) {
-          var o2 = nobs[kk];
-          var dd = (nc[0] - o2[0]) * (nc[0] - o2[0]) + (nc[1] - o2[1]) * (nc[1] - o2[1]) + (nc[2] - o2[2]) * (nc[2] - o2[2]);
-          if (dd < bd) { bd = dd; bi = kk; }
-        }
-        if (bd > 0.09) bad++;
-        for (var q = bits - 1; q >= 0; q--) {
-          if (bitPos < maxBit) {
-            cw[bitPos >> 3] |= ((bi >> q) & 1) << (7 - (bitPos & 7));
-            bitPos++;
-          }
-        }
-      }
-      if (debug) { debug.stage='sampled'; debug.badRatio=bad/nb; debug.nb=nb; }
-      if (bad > nb * 0.5) continue;
-
-
-      var fixed = decodeBlocks(cw);
-      if (debug) { debug.stage='rs'; debug.rsOK=!!fixed; debug.magic=fixed?fixed[0]:null; debug.blocks=R.nBlocks; }
-      if (!fixed) continue;
-      if (fixed[0] !== 0xA5) continue;
-      var fid = fixed[1] | (fixed[2] << 8) | (fixed[3] << 16);
-      var idx = fixed[4] | (fixed[5] << 8);
-      var total = fixed[6] | (fixed[7] << 8);
-      var plen = fixed[8] | (fixed[9] << 8);
-      var chunk = fixed[10] | (fixed[11] << 8);
-      if (idx >= total || total === 0 || plen > chunk || chunk === 0) continue;
-      var payload = fixed.slice(12, 12 + plen);
-      if (debug) {
-        debug.size = size; debug.ms = ms; debug.P = P; debug.ec = hd.ec;
-
-      }
-      return { fid: fid, idx: idx, total: total, plen: plen, chunk: chunk, payload: payload, size: size };
+    /* 校准色块 */
+    var obs = [], kk;
+    for (kk = 0; kk < P; kk++) {
+      var p1 = map(8 + kk, H - 8), p2 = map(8 + kk, H - 7);
+      var c1 = sampleRGB(img, w, h, p1.x, p1.y, ms * 0.24);
+      var c2 = sampleRGB(img, w, h, p2.x, p2.y, ms * 0.24);
+      if (!c1 || !c2) return null;
+      obs.push([(c1[0] + c2[0]) / 2, (c1[1] + c2[1]) / 2, (c1[2] + c2[2]) / 2]);
     }
-    return null;
-  }
+    if (debug) debug.stage = "chips";
+    var bk = obs[0], wh = obs[1];
+    var sc = [0, 1, 2].map(function (t) { return Math.max(24, wh[t] - bk[t]); });
+    function norm(c) {
+      return [Math.max(0, Math.min(1, (c[0] - bk[0]) / sc[0])),
+              Math.max(0, Math.min(1, (c[1] - bk[1]) / sc[1])),
+              Math.max(0, Math.min(1, (c[2] - bk[2]) / sc[2]))];
+    }
+    var nobs = obs.map(norm);
 
+    var data = lay.data, nb = data.length;
+    var maxBit = totalBytes * 8;
+    var cw = new Uint8Array(totalBytes + 2);
+    var bitPos = 0, bad = 0;
+    for (var i = 0; i < nb && bitPos < maxBit; i++) {
+      var cellIdx = data[i];
+      var mx = cellIdx % W, my = (cellIdx / W) | 0;
+      var pt = map(mx, my);
+      var rgb = sampleRGB(img, w, h, pt.x, pt.y, ms * 0.20);
+      if (!rgb) { bitPos += bits; continue; }
+      var nc = norm(rgb);
+      var bi = 0, bd = Infinity;
+      for (kk = 0; kk < P; kk++) {
+        var o2 = nobs[kk];
+        var dd = (nc[0] - o2[0]) * (nc[0] - o2[0]) + (nc[1] - o2[1]) * (nc[1] - o2[1]) + (nc[2] - o2[2]) * (nc[2] - o2[2]);
+        if (dd < bd) { bd = dd; bi = kk; }
+      }
+      if (bd > 0.09) bad++;
+      for (var q = bits - 1; q >= 0; q--) {
+        if (bitPos < maxBit) {
+          cw[bitPos >> 3] |= ((bi >> q) & 1) << (7 - (bitPos & 7));
+          bitPos++;
+        }
+      }
+    }
+    if (debug) { debug.badRatio = bad / nb; debug.nb = nb; }
+    if (bad > nb * 0.5) return null;
+
+    var fixed = decodeBlocks(cw);
+    if (debug) { debug.stage = "rs"; debug.rsOK = !!fixed; debug.magic = fixed ? fixed[0] : null; debug.blocks = R.nBlocks; }
+    if (!fixed || fixed[0] !== 0xA5) return null;
+    var fid = fixed[1] | (fixed[2] << 8) | (fixed[3] << 16);
+    var idx = fixed[4] | (fixed[5] << 8);
+    var total = fixed[6] | (fixed[7] << 8);
+    var plen = fixed[8] | (fixed[9] << 8);
+    var chunk = fixed[10] | (fixed[11] << 8);
+    if (idx >= total || total === 0 || plen > chunk || chunk === 0) return null;
+    if (debug) { debug.W = W; debug.H = H; debug.ms = ms; debug.P = P; debug.ec = hd.ec; }
+    return {
+      fid: fid, idx: idx, total: total, plen: plen, chunk: chunk,
+      payload: fixed.slice(12, 12 + plen), W: W, H: H
+    };
+  }
   /* ---------------- SHA-256 ---------------- */
   var K256 = new Uint32Array([
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -1036,7 +1062,8 @@ var CORE = (function () {
   return {
     PALETTES: PALETTES, PAL_RGB: PAL_RGB, EC_FRAC: EC_FRAC, EC_NAME: EC_NAME, META_TAIL: META_TAIL,
     rsEncode: rsEncode, rsDecode: rsDecode, layout: layout, capacity: capacity,
-    minVersion: minVersion, buildGrid: buildGrid, drawGrid: drawGrid,
+    minVersion: minVersion, minSide: minSide, dimsFor: dimsFor, MAX_SIDE: MAX_SIDE,
+    buildGrid: buildGrid, drawGrid: drawGrid,
     decodeFrame: decodeFrame, sha256: sha256, binarize: binarize,
     findFinders: findFinders, squareToQuad: squareToQuad, projector: projector
   };
@@ -1053,7 +1080,7 @@ var CORE = (function () {
   var $$ = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
 
   var APP = {
-    colors: 2, ec: 1, fps: 30, dens: 12, sizePct: 80,
+    colors: 2, ec: 1, fps: 30, dens: 12, sizePct: 80, ratio: 1.78, W: 45, H: 45,
     file: null, name: '', bytes: null, sha: '', fid: 0,
     frames: null, cache: {}, idx: 0, playing: true, total: 0, chunk: 0,
     dirty: true
@@ -1082,7 +1109,9 @@ var CORE = (function () {
       Array.prototype.forEach.call(seg.children, function (c) { c.classList.remove('on'); });
       b.classList.add('on');
       var g = seg.getAttribute('data-g'), v = parseInt(b.getAttribute('data-v'), 10);
-      if (g === 'colors') APP.colors = v; else APP.ec = v;
+      if (g === 'colors') APP.colors = v;
+      else if (g === 'ratio') APP.ratio = v / 100;
+      else APP.ec = v;
       markDirty();
     });
   });
@@ -1123,13 +1152,25 @@ var CORE = (function () {
     APP.dirty = false;
     if (!APP.bytes) { render(); return; }
     var bits = APP.colors, P = 1 << bits;
-    var vmin = CORE.minVersion(bits);
-    /* 找最小可用版本 */
-    var v = Math.max(APP.dens, vmin);
-    var cap = CORE.capacity(v, bits, APP.ec);
-    while (cap.plenMax < 110 && v < 40) { v++; cap = CORE.capacity(v, bits, APP.ec); }
+    /* 短边由「密度」决定，宽边由「形状」比例决定 */
+    var ratio = APP.ratio > 0 ? APP.ratio : 1;
+    /* 长边最多 MAX_SIDE 格，所以短边有上限，滑块跟着变 */
+    var maxShort = Math.min(CORE.MAX_SIDE, Math.floor(CORE.MAX_SIDE / ratio));
+    var mnSide = CORE.minSide(bits);
+    var vMax = Math.max(2, Math.floor((maxShort - 17) / 4));
+    if ($("#dens").max !== String(vMax)) $("#dens").max = vMax;
+    if (APP.dens > vMax) { APP.dens = vMax; $("#dens").value = vMax; $("#densVal").textContent = vMax; }
+    var shortSide = Math.max(mnSide, Math.min(maxShort, 17 + 4 * APP.dens));
+    var d, cap, guard = 0;
+    while (true) {
+      d = CORE.dimsFor(shortSide, ratio, bits);
+      cap = CORE.capacity(d.W, d.H, bits, APP.ec);
+      if (cap.plenMax >= 110 || shortSide >= maxShort || guard++ > 40) break;
+      shortSide += 4;
+    }
+    var v = Math.round((shortSide - 17) / 4);
     if (v !== APP.dens) { APP.dens = v; $('#dens').value = v; $('#densVal').textContent = v; }
-    APP.v = v;
+    APP.v = v; APP.W = d.W; APP.H = d.H;
     APP.chunk = Math.min(65535, cap.plenMax);
 
     var dataFrames = Math.ceil(APP.bytes.length / APP.chunk) || 1;
@@ -1167,10 +1208,10 @@ var CORE = (function () {
         isMeta = true;
         payload = metaBytes.subarray(0, Math.min(metaBytes.length, APP.chunk));
       }
-      var g = CORE.buildGrid(v, bits, APP.ec, {
+      var g = CORE.buildGrid(d.W, d.H, bits, APP.ec, {
         fid: APP.fid, idx: i, total: total, plen: payload.length, chunk: APP.chunk
       }, payload);
-      var f = { grid: g.grid, size: g.size, isMeta: isMeta, plen: payload.length };
+      var f = { grid: g.grid, W: g.W, H: g.H, isMeta: isMeta, plen: payload.length };
       APP.cache[i] = f;
       return f;
     };
@@ -1178,7 +1219,7 @@ var CORE = (function () {
     /* 更新 UI */
     $('#iTotal').textContent = total;
     $('#iCap').textContent = APP.chunk + ' B';
-    $('#capChip').textContent = v + ' 版 · ' + (17 + 4 * v) + '×' + (17 + 4 * v) + ' · ' + P + ' 色';
+    $('#capChip').textContent = d.W + '×' + d.H + ' 格 · ' + P + ' 色';
     var rate = APP.chunk * APP.fps / 1024 * (1 - CORE.EC_FRAC[APP.ec]);
     $('#iRate').textContent = rate.toFixed(1);
     if (dataFrames > 3000) $('#fsub').textContent = '帧数偏多（' + dataFrames + ' 帧），建议提高密度';
@@ -1199,14 +1240,12 @@ var CORE = (function () {
 
   function relayoutCanvas() {
     var stage = $('#stage');
-    var size = (APP.v ? 17 + 4 * APP.v : 45);
-    var total = size + 8;
+    var W = (APP.W || 45) + 8, H = (APP.H || 45) + 8;
     var maxW = Math.max(80, stage.clientWidth - 20) * APP.sizePct / 100;
     var maxH = Math.max(80, stage.clientHeight - 20) * APP.sizePct / 100;
-    var lim = Math.min(maxW, maxH);
-    cellDev = Math.max(1, Math.floor(lim * dpr / total));
-    canvas.width = cellDev * total;
-    canvas.height = cellDev * total;
+    cellDev = Math.max(1, Math.floor(Math.min(maxW / W, maxH / H) * dpr));
+    canvas.width = cellDev * W;
+    canvas.height = cellDev * H;
     canvas.style.width = (canvas.width / dpr) + 'px';
     canvas.style.height = (canvas.height / dpr) + 'px';
     var cellPx = Math.round(cellDev / dpr * 10) / 10;
@@ -1222,7 +1261,7 @@ var CORE = (function () {
       return;
     }
     var f = APP.frames(APP.idx);
-    CORE.drawGrid(ctx, f.grid, f.size, APP.colors, cellDev, 4);
+    CORE.drawGrid(ctx, f.grid, f.W, f.H, APP.colors, cellDev, 4);
     $('#iIdx').textContent = APP.idx + 1;
   }
 
@@ -1276,50 +1315,178 @@ var CORE = (function () {
   };
   var video = $('#video'), overlay = $('#overlay'), octx = overlay.getContext('2d');
 
-  $('#btnCam').onclick = function () { startCam(); };
+  /* ---------- 视频文件解析：原生相机拍好后传上来，逐帧离线解码 ---------- */
+  var VIDEO = { url: null, running: false, dec: 0, ok: 0, miss: 0, avg: 0, ended: false };
+
+  $("#btnVid").onclick = function () { $("#vfile").click(); };
+  $("#vfile").onchange = function () {
+    var f = this.files && this.files[0];
+    this.value = "";
+    if (f) startVideo(f);
+  };
+
+  function startVideo(f) {
+    $("#rerr").textContent = "";
+    if (REC.stream) { REC.stream.getTracks().forEach(function (t) { t.stop(); }); REC.stream = null; }
+    REC.running = false;
+    VIDEO.running = false; VIDEO.ended = false;
+    if (VIDEO.url) { URL.revokeObjectURL(VIDEO.url); VIDEO.url = null; }
+    VIDEO.url = URL.createObjectURL(f);
+    VIDEO.dec = 0; VIDEO.ok = 0; VIDEO.miss = 0; VIDEO.avg = 0;
+    try { video.pause(); } catch (e) { }
+    video.srcObject = null;
+    video.src = VIDEO.url;
+    try { video.load(); } catch (e) { }
+    video.loop = false;
+    video.muted = true;
+    video.playbackRate = 1;
+    $("#rstart").style.display = "none";
+    $("#rhint").textContent = "载入视频…";
+    $("#rst").textContent = "解析视频";
+
+    var started = false;
+    function begin() {
+      if (started || !video.videoWidth) { if (!started) setTimeout(begin, 150); return; }
+      started = true;
+      var p = video.play();
+      if (p && p.catch) p.catch(function () { });
+      VIDEO.running = true;
+      pump();
+    }
+    video.onloadeddata = begin;
+    video.onloadedmetadata = begin;
+    setTimeout(begin, 300);
+  }
+
+  function pump() {
+    if (!VIDEO.running) return;
+    if (video.requestVideoFrameCallback) {
+      video.requestVideoFrameCallback(function () {
+        decodeVideoFrame();
+        if (VIDEO.running) pump();
+      });
+    } else {
+      requestAnimationFrame(function () {
+        decodeVideoFrame();
+        if (VIDEO.running) pump();
+      });
+    }
+  }
+
+  video.addEventListener("ended", function () {
+    if (!VIDEO.running) return;
+    VIDEO.running = false; VIDEO.ended = true;
+    $("#rhint").textContent = "视频解析完 · 共解 " + VIDEO.dec + " 帧，识别 " + VIDEO.ok + " 帧 · " +
+      (VIDEO.ok ? "下面看进度条" : "一帧都没识别到，重拍时让码占满画面、别抖");
+    $("#rst").textContent = "解析完";
+    $("#rstart").style.display = "flex";
+  });
+
+  function decodeVideoFrame() {
+    if (!video.videoWidth) return;
+    var vw = video.videoWidth, vh = video.videoHeight;
+    var scale = Math.min(1, 1280 / Math.max(vw, vh));
+    var w = Math.round(vw * scale), h = Math.round(vh * scale);
+    if (!REC.work) {
+      REC.work = document.createElement("canvas");
+      REC.wctx = REC.work.getContext("2d", { willReadFrequently: true });
+    }
+    if (REC.work.width !== w || REC.work.height !== h) { REC.work.width = w; REC.work.height = h; }
+    try { REC.wctx.drawImage(video, 0, 0, w, h); } catch (e) { return; }
+    var data;
+    try { data = REC.wctx.getImageData(0, 0, w, h).data; } catch (e) { return; }
+    var dbg = {};
+    var t0 = performance.now();
+    var res = CORE.decodeFrame(data, w, h, dbg);
+    var dt = performance.now() - t0;
+    VIDEO.dec++;
+    VIDEO.avg = VIDEO.avg ? VIDEO.avg * 0.8 + dt * 0.2 : dt;
+    if (res) { VIDEO.ok++; onFrame(res); } else VIDEO.miss++;
+
+    /* 解不过来就放慢播放，宁可拉长时间也不丢帧 */
+    if (VIDEO.avg > 18 && video.playbackRate > 0.46) {
+      video.playbackRate = Math.max(0.45, video.playbackRate * 0.75);
+    }
+
+    var pct = video.duration ? Math.round(video.currentTime / video.duration * 100) : 0;
+    $("#rhint").textContent = "视频 " + pct + "% · 解 " + VIDEO.dec + " 帧 · 识别 " + VIDEO.ok +
+      " · " + VIDEO.avg.toFixed(0) + "ms/帧" + (video.playbackRate < 0.99 ? " · 慢放 " + video.playbackRate.toFixed(2) + "x" : "");
+    $("#rst").textContent = "解析视频 " + pct + "%";
+  }
+
+  /* 约束只给 exact 的宽高，fps 用 ideal：iOS 对 ideal 组合不认，对 min 会直接拒 */
+  function camC(w, h, fps) {
+    return {
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { exact: w }, height: { exact: h },
+        frameRate: { ideal: fps }
+      }, audio: false
+    };
+  }
 
   function startCam() {
-    $('#rerr').textContent = '';
+    $("#rerr").textContent = "";
+    VIDEO.running = false;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      $('#rerr').textContent = '当前环境不支持摄像头（需要 https 或 localhost 打开）';
+      $("#rerr").textContent = "当前环境不支持摄像头（需要 https 或 localhost 打开）";
       return;
     }
-    var attempts = [
-      { video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60, min: 24 } }, audio: false },
-      { video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } }, audio: false },
-      { video: { facingMode: { ideal: 'environment' } }, audio: false },
+    var ladder = [
+      camC(1920, 1080, 60), camC(1920, 1080, 30),
+      camC(1280, 720, 60), camC(1280, 720, 30),
+      { video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }, audio: false },
+      { video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false },
+      { video: { facingMode: { ideal: "environment" } }, audio: false },
       { video: true, audio: false }
     ];
     var i = 0;
     function next() {
-      if (i >= attempts.length) { $('#rerr').textContent = '无法获取摄像头：' + '已尝试全部参数组合'; return; }
-      navigator.mediaDevices.getUserMedia(attempts[i++]).then(function (s) {
-        REC.stream = s;
-        video.srcObject = s;
-        var p = video.play(); if (p && p.catch) p.catch(function () { });
-        s.getVideoTracks()[0].addEventListener('ended', function () { $('#rst').textContent = '摄像头关闭'; });
-        $('#rstart').style.display = 'none';
-        REC.running = true;
-        $('#rst').textContent = '扫描中';
-        /* 尝试再提升一次 */
-        try {
-          s.getVideoTracks()[0].applyConstraints({ width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } }).catch(function () { });
-        } catch (e) { }
-        setTimeout(function () {
-          var st = s.getVideoTracks()[0].getSettings ? s.getVideoTracks()[0].getSettings() : {};
-          camInfo = (st.width || '?') + '×' + (st.height || '?') + ' @' + Math.round(st.frameRate || 0) + 'fps';
-          $('#rhint').textContent = camInfo;
-        }, 600);
-        startLoop();
-      }).catch(function (err) {
-        if (i >= attempts.length) {
-          $('#rerr').textContent = '无法获取摄像头：' + (err && err.name || err) + '（需 https 或 localhost）';
-        } else next();
+      if (i >= ladder.length) { $("#rerr").textContent = "无法获取摄像头：已尝试全部参数组合"; return; }
+      navigator.mediaDevices.getUserMedia(ladder[i++]).then(onOk).catch(function (err) {
+        var n = err && err.name;
+        if (n === "NotAllowedError" || n === "SecurityError" || n === "NotFoundError") {
+          $("#rerr").textContent = "无法获取摄像头：" + n + "（需 https 或 localhost）";
+          return;
+        }
+        next();
       });
+    }
+    function onOk(st) {
+      REC.stream = st;
+      video.srcObject = st;
+      var p = video.play(); if (p && p.catch) p.catch(function () { });
+      var tr = st.getVideoTracks()[0];
+      tr.addEventListener("ended", function () { $("#rst").textContent = "摄像头关闭"; });
+      $("#rstart").style.display = "none";
+      REC.running = true;
+      $("#rst").textContent = "扫描中";
+      /* 拿到流后再往上顶一次：先要 1080p，再单独要 60fps */
+      var ups = [
+        { width: { exact: 1920 }, height: { exact: 1080 }, frameRate: { ideal: 60 } },
+        { width: { exact: 1920 }, height: { exact: 1080 }, frameRate: { ideal: 30 } },
+        { frameRate: { ideal: 60 } }
+      ];
+      function report() {
+        setTimeout(function () {
+          var g = tr.getSettings ? tr.getSettings() : {};
+          var cap = tr.getCapabilities ? tr.getCapabilities() : null;
+          camInfo = (g.width || "?") + "×" + (g.height || "?") + " @" + Math.round(g.frameRate || 0) + "fps";
+          var tail = "";
+          if (cap && cap.width && cap.width.max) tail = " · 硬件上限 " + cap.width.max + "×" + cap.height.max;
+          if ((g.frameRate || 0) <= 31 && tail === "") tail = " · 浏览器限 30fps";
+          $("#rhint").textContent = camInfo + tail;
+        }, 600);
+      }
+      function up(k) {
+        if (k >= ups.length || !tr.applyConstraints) return report();
+        tr.applyConstraints(ups[k]).then(report).catch(function () { up(k + 1); });
+      }
+      up(0);
+      startLoop();
     }
     next();
   }
-
   function startLoop() {
     if (video.requestVideoFrameCallback) {
       var cb = function () { if (!REC.running) return; step(); video.requestVideoFrameCallback(cb); };
@@ -1355,7 +1522,7 @@ var CORE = (function () {
     else if (slowN > 0) slowN--;
 
     $('#dbg').textContent = res
-      ? ('解码 ' + dt.toFixed(0) + 'ms · ' + dbg.size + '×' + dbg.size + ' · ' + dbg.P + '色 · 帧#' + (res.idx + 1) + ' · ' + w + '×' + h)
+      ? ('解码 ' + dt.toFixed(0) + 'ms · ' + dbg.W + '×' + dbg.H + ' · ' + dbg.P + '色 · 帧#' + (res.idx + 1) + ' · ' + w + '×' + h)
       : ('未识别 · ' + dt.toFixed(0) + 'ms · ' + w + '×' + h);
 
     if (res) {
@@ -1466,7 +1633,7 @@ var CORE = (function () {
       rh.textContent = '未知';
       rh.title = '等最后几帧的哈希帧；动画会循环，继续等即可';
     }
-    $('#rst').textContent = s.done ? '完成' : (s.meta ? '收集中' : '收集中（无元数据）');
+    if (!VIDEO.running) $('#rst').textContent = s.done ? '完成' : (s.meta ? '收集中' : '收集中（无元数据）');
   }
 
   /* 定时刷新速度显示 */
@@ -1476,6 +1643,8 @@ var CORE = (function () {
 
   REC.stop = function () {
     REC.running = false;
+    VIDEO.running = false;
+    try { video.pause(); } catch (e) { }
     if (REC.stream) { REC.stream.getTracks().forEach(function (t) { t.stop(); }); REC.stream = null; }
     $('#rstart').style.display = 'flex';
     $('#rst').textContent = '已停止';
