@@ -52,7 +52,18 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
 /* ===== sender stage ===== */
 #stage{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;
   position:relative;padding:10px;overflow:hidden}
-#qr{image-rendering:pixelated;box-shadow:0 8px 40px rgba(0,0,0,.6);border-radius:2px;background:#fff}
+#qwrap{display:flex;flex-direction:column;align-items:stretch;min-width:0}
+#qr{image-rendering:pixelated;box-shadow:0 8px 40px rgba(0,0,0,.6);border-radius:2px 2px 0 0;background:#fff;display:block;margin:0 auto}
+/* 边缘信息带：贴着码图最下沿的一行细带，2.5 秒换一条（文件名→大小→哈希→类型→压缩）。
+   只占码图外面的边，不压数据区，也不进摄像头要采样的静区。 */
+#edgeband{display:none;align-items:center;gap:7px;box-sizing:border-box;
+  padding:2px 8px 3px;background:#08111a;border:1px solid #1c3346;border-top:0;
+  border-radius:0 0 4px 4px;font:10.5px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;
+  color:#8fb6d6;white-space:nowrap;overflow:hidden;min-height:20px}
+#edgeband b{color:#7de3a3;font-weight:600;flex:0 0 auto}
+#edgeband span{color:#cfe6f7;overflow:hidden;text-overflow:ellipsis;flex:1 1 auto;min-width:0}
+#edgeband em{font-style:normal;color:#4f6377;flex:0 0 auto;font-size:10px}
+#edgeband i{width:5px;height:5px;border-radius:50%;background:#7de3a3;flex:0 0 auto;box-shadow:0 0 6px #7de3a3}
 #noqrcode{position:absolute;text-align:center;color:#5d6875;font-size:13px;pointer-events:none}
 #noqrcode h3{font-size:15px;color:#8d99a6;margin:0 0 6px;font-weight:600}
 #infobar{flex:0 0 auto;display:flex;gap:14px;align-items:center;padding:6px 12px 10px 118px;
@@ -112,6 +123,7 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
       <div class="filemeta"><b id="fname">未选择文件</b><i id="fsub">点右上角选择文件，或把文件拖到页面里</i></div>
       <div class="spacer"></div>
       <button class="btn" id="btnPlay">暂停</button>
+      <button class="btn" id="btnExp">导出视频</button>
       <button class="btn" id="btnFull">全屏</button>
     </div>
     <div class="tbrow">
@@ -133,14 +145,12 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
           <button data-v="233">21:9</button>
         </div>
       </div>
-      <div class="grp"><label>帧率</label>
-        <select id="fps">
-          <option>15</option><option>24</option><option selected>30</option>
-          <option>60</option><option>90</option><option>120</option>
-        </select>
+      <div class="grp"><label>帧率 <b id="fpsVal">30</b></label>
+        <input type="range" id="fps" min="1" max="120" step="1" value="30">
       </div>
       <div class="grp"><label>密度 <b id="densVal">12</b></label>
         <input type="range" id="dens" min="2" max="100" step="1" value="12">
+        <button class="btn" id="btnDensMax" title="按当前窗口把密度顶到每格 4px 左右">拉满</button>
       </div>
       <div class="grp"><label>大小 <b id="sizeVal">80%</b></label>
         <input type="range" id="size" min="30" max="100" step="1" value="80">
@@ -149,7 +159,10 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
       <span class="chip" id="capChip">—</span>
     </div>
   </div>
-  <div id="stage"><canvas id="qr"></canvas>
+  <div id="stage"><div id="qwrap">
+      <canvas id="qr"></canvas>
+      <div id="edgeband"><i></i><b id="ebTag">文件名</b><span id="ebVal">—</span><em id="ebSeq"></em></div>
+    </div>
     <div id="noqrcode"><h3>等待文件</h3>选择文件后，这里会循环播放数据帧<br>用手机的「接收」页对着屏幕扫</div>
   </div>
   <div id="infobar">
@@ -157,6 +170,7 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
     <span>每格 <b id="iCell">0</b> px</span><span class="sep"></span>
     <span>单帧 <b id="iCap">0</b> B</span><span class="sep"></span>
     <span>理论 <b id="iRate">0</b> KB/s</span><span class="sep"></span>
+    <span>边注 <b id="iBand">—</b></span><span class="sep"></span>
     <span id="iNote" style="color:#c9a24a"></span>
   </div>
 </section>
@@ -170,6 +184,7 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
       <div class="kv"><i>速度</i><b id="rs">—</b></div>
       <div class="kv"><i>帧信息</i><b id="rf">— / —</b></div>
       <div class="kv"><i>文件名</i><b id="rn">未知</b></div>
+      <div class="kv"><i>大小</i><b id="rsz">未知</b></div>
       <div class="kv"><i>哈希状态</i><b id="rh">未知</b></div>
       <div class="kv"><i>状态</i><b id="rst">未开始</b></div>
     </div>
@@ -424,7 +439,7 @@ var CORE = (function () {
     var R = rsParams(totalBytes, ecIdx);
     return {
       W: W, H: H, lay: lay, totalBytes: totalBytes, parity: R.totalParity,
-      msgBytes: R.msgBytes, prm: R, plenMax: Math.max(0, R.msgBytes - 14)
+      msgBytes: R.msgBytes, prm: R, plenMax: Math.max(0, R.msgBytes - P0)
     };
   }
 
@@ -445,8 +460,18 @@ var CORE = (function () {
      plen/chunk 用 24 bit：高密度一帧能装到 6 万字节以上，16 bit 会溢出 */
   var PROLOG = 14;
 
-  /* 生成某一帧的色块索引矩阵 */
-  function buildGrid(W, H, bits, ecIdx, header, payload) {
+  /* ---- 穿插信息槽 ----
+     每一帧都在帧头后面拖一个「单条」信息：1 B 类型 + 1 B 长度 + 24 B 数据。
+     过去元数据只塞在最后两帧，接收端非把整段动画看完才知道文件名/大小/哈希；
+     现在改成每帧都带一条、内容按 2.5 秒一轮换着播，接收端几秒内就能攒齐。
+     为什么不做成独立的信息帧：那种帧要整屏铺满信息，等于拿一整帧的带宽换元数据；
+     挂在帧头里只多 26 B（高密度帧 6 万 B 时占 0.04%），一分钱不花。 */
+  var INFO_SLOT = 24, INFO_HDR = 2, INFO_BYTES = INFO_HDR + INFO_SLOT;
+  var P0 = PROLOG + INFO_BYTES;          /* 负载真正起点 = 14 + 26 = 40 */
+  var EMPTY_INFO = new Uint8Array(0);
+
+  /* 生成某一帧的色块索引矩阵；info = {t: 类型, data: Uint8Array(≤24)} */
+  function buildGrid(W, H, bits, ecIdx, header, payload, info) {
     var cap = capacity(W, H, bits, ecIdx);
     var lay = cap.lay;
     var grid = Uint8Array.from(lay.base);
@@ -458,7 +483,14 @@ var CORE = (function () {
     msg[6] = header.total & 0xff; msg[7] = (header.total >> 8) & 0xff;
     msg[8] = plen & 0xff; msg[9] = (plen >> 8) & 0xff; msg[10] = (plen >> 16) & 0xff;
     msg[11] = header.chunk & 0xff; msg[12] = (header.chunk >> 8) & 0xff; msg[13] = (header.chunk >> 16) & 0xff;
-    if (plen > 0) msg.set(payload.subarray(0, plen), PROLOG);
+    /* 穿插信息：每帧只放一条，24 B 数据槽 */
+    if (info && info.t) {
+      var iv = info.data || EMPTY_INFO;
+      msg[PROLOG] = info.t & 0xff;
+      msg[PROLOG + 1] = Math.min(iv.length, INFO_SLOT) & 0xff;
+      msg.set(iv.subarray(0, INFO_SLOT), PROLOG + 2);
+    }
+    if (plen > 0) msg.set(payload.subarray(0, plen), P0);
 
     var cw = new Uint8Array(cap.totalBytes);
     cw.set(msg, 0);
@@ -1162,11 +1194,15 @@ var CORE = (function () {
       var plen = fixed[8] | (fixed[9] << 8) | (fixed[10] << 16);
       var chunk = fixed[11] | (fixed[12] << 8) | (fixed[13] << 16);
       if (idx >= total || total === 0 || plen > chunk || chunk === 0) return null;
-      if (plen > msgBytes - PROLOG) return null;
+      if (plen > msgBytes - P0) return null;
       if (debug) { debug.W = W; debug.H = H; debug.ms = ms; debug.P = P; debug.ec = hd.ec; debug.phase = oi; }
+      /* 穿插信息：类型 0 或长度为 0 表示这一帧没带（旧帧/被截），不是错误 */
+      var it = fixed[PROLOG], il = fixed[PROLOG + 1];
+      if (il > INFO_SLOT) il = INFO_SLOT;
+      var inf = (it && il) ? { t: it, d: fixed.slice(PROLOG + 2, PROLOG + 2 + il) } : null;
       return {
-        fid: fid, idx: idx, total: total, plen: plen, chunk: chunk,
-        payload: fixed.slice(PROLOG, PROLOG + plen), W: W, H: H
+        fid: fid, idx: idx, total: total, plen: plen, chunk: chunk, info: inf,
+        payload: fixed.slice(P0, P0 + plen), W: W, H: H
       };
     }
   }
@@ -1226,6 +1262,7 @@ var CORE = (function () {
 
   return {
     PALETTES: PALETTES, PAL_RGB: PAL_RGB, EC_FRAC: EC_FRAC, EC_NAME: EC_NAME, META_TAIL: META_TAIL,
+    INFO_SLOT: INFO_SLOT, P0: P0,
     rsEncode: rsEncode, rsDecode: rsDecode, layout: layout, capacity: capacity,
     minVersion: minVersion, minSide: minSide, dimsFor: dimsFor, MAX_SIDE: MAX_SIDE,
     buildGrid: buildGrid, drawGrid: drawGrid,
@@ -1280,9 +1317,57 @@ var CORE = (function () {
       markDirty();
     });
   });
-  $('#fps').onchange = function () { APP.fps = parseInt(this.value, 10); };
+  $('#fps').oninput = function () {
+    APP.fps = Math.max(1, Math.min(120, parseInt(this.value, 10) || 30));
+    $('#fpsVal').textContent = APP.fps;
+    /* 帧率只影响播放节奏和理论速率，不用重建帧，改标签就够了 */
+    if (APP.chunk) {
+      /* chunk 已经是扣过纠错的净载荷（plenMax），再乘 (1-EC) 就成了双重扣减，
+         显示值会比真实值低一截，这里只做 chunk × fps */
+      var rate = APP.chunk * APP.fps / 1024;
+      $('#iRate').textContent = rate.toFixed(1);
+    }
+    updateNote();
+    last = performance.now(); acc = 0;
+  };
   $('#dens').oninput = function () { APP.dens = parseInt(this.value, 10); $('#densVal').textContent = APP.dens; markDirty(true); };
-  $('#size').oninput = function () { APP.sizePct = parseInt(this.value, 10); $('#sizeVal').textContent = APP.sizePct + '%'; relayoutCanvas(); };
+  $('#size').oninput = function () { APP.sizePct = parseInt(this.value, 10); $('#sizeVal').textContent = this.value + '%'; relayoutCanvas(); };
+
+  /* 「拉满」：默认密度 12 是为了稳，但屏幕大时每格能到 10px 以上 ——
+     那些像素在发光却没装数据。这里按当前窗口算出「每格 ≈ 4px」能吃下的最大版本，
+     一按就把密度顶上去（相机要拍得清，30fps 解码也得更快）。 */
+  var TARGET_CELL = 4.0;
+  function stageAvail() {
+    var stage = $('#stage');
+    return {
+      w: Math.max(80, stage.clientWidth - 20) * APP.sizePct / 100,
+      h: Math.max(72, stage.clientHeight - 20 - 24) * APP.sizePct / 100
+    };
+  }
+  function densForCell(targetPx) {
+    var av = stageAvail(), ratio = APP.ratio > 0 ? APP.ratio : 1, best = 2;
+    for (var v = 2; v <= 100; v++) {
+      var H = 17 + 4 * v, W = Math.round(H * ratio);
+      var cell = Math.min(av.w / (W + 8), av.h / (H + 8));
+      if (cell < targetPx) break;
+      best = v;
+    }
+    return best;
+  }
+  function speedAt(v) {
+    var H = Math.min(CORE.MAX_SIDE, 17 + 4 * v), W = Math.round(H * (APP.ratio || 1));
+    var cap = CORE.capacity(W, H, APP.colors, APP.ec);
+    return cap.plenMax * APP.fps / 1024;
+  }
+  $('#btnDensMax').onclick = function () {
+    var v = densForCell(TARGET_CELL), el = $('#dens');
+    var pre = speedAt(v);
+    el.value = v;
+    el.dispatchEvent(new Event('input'));
+    el.dispatchEvent(new Event('change'));
+    $('#iNote').textContent = '已拉到 ' + v + ' 版（每格约 ' + TARGET_CELL + 'px）· 同屏理论约 ' +
+      pre.toFixed(0) + ' KB/s · 相机要贴得近、拍得清';
+  };
   $('#dens').onchange = function () { markDirty(); };
   $('#size').onchange = function () { markDirty(); };
 
@@ -1299,6 +1384,28 @@ var CORE = (function () {
     if (f) loadFile(f);
   });
 
+  /* 传输前先压一遍：屏幕→摄像头的带宽是「像素数 × 每秒帧数」定死的，
+     能少传一个字节就是实打实省 1/带宽。文本/JSON/代码常见 3~10 倍，
+     已压缩的（jpg/png/mp4/zip）压不动就自动退回原始数据，不亏。 */
+  function gzipIfUseful(bytes) {
+    return new Promise(function (resolve) {
+      if (typeof CompressionStream === 'undefined') return resolve({ data: bytes, gz: false });
+      var done = false;
+      function give(o) { if (!done) { done = true; resolve(o); } }
+      try {
+        var cs = new CompressionStream('gzip');
+        new Response(new Blob([bytes]).stream().pipeThrough(cs)).arrayBuffer()
+          .then(function (ab) {
+            var out = new Uint8Array(ab);
+            /* 省不到 8% 就不折腾：解压是接收端的额外负担 */
+            if (out.length < bytes.length * 0.92) give({ data: out, gz: true });
+            else give({ data: bytes, gz: false });
+          })
+          .catch(function () { give({ data: bytes, gz: false }); });
+      } catch (e) { give({ data: bytes, gz: false }); }
+    });
+  }
+
   function loadFile(f) {
     APP.name = f.name; APP.file = f;
     $('#fname').textContent = f.name;
@@ -1307,7 +1414,13 @@ var CORE = (function () {
     fr.onload = function () {
       APP.bytes = new Uint8Array(fr.result);
       APP.sha = CORE.sha256(APP.bytes);
-      rebuild();
+      gzipIfUseful(APP.bytes).then(function (r) {
+        APP.wire = r.data; APP.gz = r.gz;
+        var ratio = APP.bytes.length ? r.data.length / APP.bytes.length : 1;
+        $('#fsub').textContent = fmtBytes(APP.bytes.length) + ' · ' + (f.type || '未知类型') +
+          (r.gz ? ' · gzip ' + fmtBytes(r.data.length) + '（压到 ' + Math.round(ratio * 100) + '%）' : '');
+        rebuild();
+      });
     };
     fr.readAsArrayBuffer(f);
   }
@@ -1339,7 +1452,7 @@ var CORE = (function () {
     APP.v = v; APP.W = d.W; APP.H = d.H;
     APP.chunk = Math.min(16777215, cap.plenMax);
 
-    var dataFrames = Math.ceil(APP.bytes.length / APP.chunk) || 1;
+    var dataFrames = Math.ceil(APP.wire.length / APP.chunk) || 1;
     var total = dataFrames + CORE.META_TAIL;
     if (total > 65535) { alert('文件太大：请提高密度/降低纠错，或换小文件'); return; }
 
@@ -1348,10 +1461,11 @@ var CORE = (function () {
     APP.cache = {}; APP.cacheBytes = 0;
     APP.idx = 0;
 
-    /* 元数据：V1|sha256|size|mime|文件名 —— 文件名在最后，超长时只截名字 */
+    /* 元数据：V2|gz|sha256|原始长度|mime|文件名 —— 文件名在最后，超长时只截名字 */
     function buildMeta(nameStr) {
-      return new TextEncoder().encode('V1|' + APP.sha + '|' + APP.bytes.length + '|' +
-        ((APP.file && APP.file.type) || 'application/octet-stream') + '|' + nameStr);
+      return new TextEncoder().encode('V2|' + (APP.gz ? '1' : '0') + '|' + APP.sha + '|' +
+        APP.bytes.length + '|' + ((APP.file && APP.file.type) || 'application/octet-stream') +
+        '|' + nameStr);
     }
     var metaBytes = buildMeta(APP.name);
     if (metaBytes.length > APP.chunk) {
@@ -1365,22 +1479,87 @@ var CORE = (function () {
       metaBytes = metaBytes.subarray(0, APP.chunk);
     }
 
-    APP.frames = function (i) {
-      if (APP.cache[i]) return APP.cache[i];
+    /* ---- 穿插信息轮播表 ----
+       过去文件名 / 大小 / 哈希都压在最后两帧，接收端必须把整段动画看完才知道；
+       现在拆成一条条小信息，每条只装一项，按「每 2.5 秒一条」插进帧头。
+       名字长、哈希 64 位放不进 24 B，就按段拆，段号写在头两个字节，接收端攒齐再拼。 */
+    function buildInfoItems() {
+      var enc = new TextEncoder(), items = [], i, s, SL = CORE.INFO_SLOT;
+      /* 只装有效字节：槽尾不再补零当内容（否则接收端拼名字会带回一串 \0） */
+      function push(t, bytes, head, tag, text) {
+        var off = head ? 2 : 0, n = Math.min(bytes.length, SL - off);
+        var b = new Uint8Array(off + n);
+        if (head) b.set(head, 0);
+        b.set(bytes.subarray(0, n), off);
+        items.push({ t: t, data: b, tag: tag, text: text, seq: items.length });
+      }
+      /* 22 B 一段，切点回退到 UTF-8 字符边界，别把汉字劈成半个 */
+      function cutAt(bytes, per) {
+        var cuts = [0], p = 0;
+        while (p < bytes.length) {
+          var q = Math.min(bytes.length, p + per);
+          while (q > p + 1 && q < bytes.length && (bytes[q] & 0xC0) === 0x80) q--;
+          cuts.push(q); p = q;
+        }
+        return cuts;
+      }
+      var nm = enc.encode(APP.name || 'file'), cuts = cutAt(nm, 22), nseg = cuts.length - 1;
+      if (nseg > 4) { nm = nm.subarray(0, cuts[4]); cuts = cuts.slice(0, 5); nseg = 4; }
+      function nameSeg(s) {
+        return function () {
+          push(1, nm.subarray(cuts[s], cuts[s + 1]), new Uint8Array([nseg, s]),
+            '文件名', s === 0 ? (APP.name || 'file') : ('名字续段 ' + (s + 1) + '/' + nseg));
+        };
+      }
+      /* 前四条先给最要紧的三样：名字开头 → 大小 → 哈希头 → 压缩标记。
+         剩下的续段和 MIME 排后面当补充。每条 2.5 秒，所以 5 秒认得名字、7.5 秒
+         就有哈希开头，十秒出头哈希就整条到手——不用等整段动画循环一遍。 */
+      nameSeg(0)();
+      push(2, enc.encode(String(APP.bytes.length)), null, '大小', fmtBytes(APP.bytes.length));
+      push(3, enc.encode(APP.sha.substr(0, 22)), new Uint8Array([0, 0]), '哈希', APP.sha.slice(0, 16) + '…');
+      push(5, enc.encode(APP.gz ? '1' : '0'), null, '压缩',
+        APP.gz ? ('gzip · ' + fmtBytes(APP.wire.length)) : '未压缩');
+      for (s = 1; s < nseg; s++) nameSeg(s)();
+      for (s = 1; s < 3; s++) {
+        push(3, enc.encode(APP.sha.substr(s * 22, 22)), new Uint8Array([s, 0]),
+          '哈希', '哈希续段 ' + (s + 1) + '/3');
+      }
+      var mt = (APP.file && APP.file.type) || 'application/octet-stream';
+      push(4, enc.encode(mt), null, '类型', mt);
+      APP.infoItems = items;
+    }
+    buildInfoItems();
+    /* 边注节奏：帧多的大文件跟着 idx 换（每 2.5 秒一条）——同一帧永远配同一条边注，
+       缓存天然分得开；帧少的小文件一圈不到 2.5 秒，靠 idx 会永远停在第一条，
+       所以改成按墙钟走，稍微快一点（1.2s），几秒就把信息攒齐。 */
+    APP.bandN = APP.infoItems.length;
+    APP.bandK = Math.max(1, Math.round(2.5 * APP.fps));
+    APP.bandBig = total >= APP.bandK * 4;
+    APP.bandPeriod = APP.bandBig ? 2500 : 2000;
+    APP.bandT0 = performance.now();
+
+    APP.frames = function (i, slotT) {
+      var list = APP.infoItems, n = list ? list.length : 0, item = null, slot = 0;
+      if (n) {
+        slot = APP.bandBig ? ((Math.floor(i / APP.bandK)) % n) : ((slotT || 0) % n);
+        item = list[slot];
+      }
+      var key = APP.bandBig ? i : (i + ':' + slot);
+      if (APP.cache[key]) return APP.cache[key];
       var payload, isMeta = false;
       if (i < dataFrames) {
-        payload = APP.bytes.subarray(i * APP.chunk, Math.min(APP.bytes.length, (i + 1) * APP.chunk));
+        payload = APP.wire.subarray(i * APP.chunk, Math.min(APP.wire.length, (i + 1) * APP.chunk));
       } else {
         isMeta = true;
         payload = metaBytes.subarray(0, Math.min(metaBytes.length, APP.chunk));
       }
       var g = CORE.buildGrid(d.W, d.H, bits, APP.ec, {
         fid: APP.fid, idx: i, total: total, plen: payload.length, chunk: APP.chunk
-      }, payload);
-      var f = { grid: g.grid, W: g.W, H: g.H, isMeta: isMeta, plen: payload.length };
+      }, payload, item);
+      var f = { grid: g.grid, W: g.W, H: g.H, isMeta: isMeta, plen: payload.length, info: item };
       /* 高密度一帧就有几十万格，缓存要有上限，否则大文件直接把标签页吃爆 */
       if (APP.cacheBytes + g.grid.length <= 48 * 1024 * 1024) {
-        APP.cache[i] = f;
+        APP.cache[key] = f;
         APP.cacheBytes += g.grid.length;
       }
       return f;
@@ -1390,7 +1569,7 @@ var CORE = (function () {
     $('#iTotal').textContent = total;
     $('#iCap').textContent = APP.chunk + ' B';
     $('#capChip').textContent = d.W + '×' + d.H + ' 格 · ' + P + ' 色';
-    var rate = APP.chunk * APP.fps / 1024 * (1 - CORE.EC_FRAC[APP.ec]);
+    var rate = APP.chunk * APP.fps / 1024;   /* 同上：净载荷 × 帧率，别再扣一次纠错 */
     $('#iRate').textContent = rate.toFixed(1);
     if (dataFrames > 3000) $('#fsub').textContent = '帧数偏多（' + dataFrames + ' 帧），建议提高密度';
     $('#noqrcode').style.display = 'none';
@@ -1403,6 +1582,14 @@ var CORE = (function () {
     if (APP.v && cellPx < 1.6) msgs.push('⚠ 每格仅 ' + cellPx + 'px，相机几乎分辨不出 → 降密度或加大尺寸');
     else if (APP.v && cellPx < 2.5) msgs.push('⚠ 每格 ' + cellPx + 'px，得靠近拍、手机得给足分辨率');
     else if (APP.v && cellPx < 4) msgs.push('每格偏小（' + cellPx + 'px），建议 ≥5px');
+    /* 反过来：每格太大说明屏幕没吃满，直接把「再往上拉能到多少」报出来 */
+    if (APP.v && cellPx >= 5.5) {
+      var bv = densForCell(TARGET_CELL);
+      if (bv > APP.v + 2) {
+        msgs.push('每格 ' + cellPx + 'px 太空，屏幕没吃满：密度拉到 ' + bv +
+          ' 同屏约 ' + speedAt(bv).toFixed(0) + ' KB/s');
+      }
+    }
     if (APP.colors === 4) msgs.push('16 色对光线/白平衡敏感，建议配 H 纠错');
     else if (APP.colors === 3) msgs.push('8 色建议配 H 纠错');
     if (APP.fps > 60) msgs.push('帧率受屏幕/相机刷新率限制');
@@ -1413,7 +1600,8 @@ var CORE = (function () {
     var stage = $('#stage');
     var W = (APP.W || 45) + 8, H = (APP.H || 45) + 8;
     var maxW = Math.max(80, stage.clientWidth - 20) * APP.sizePct / 100;
-    var maxH = Math.max(80, stage.clientHeight - 20) * APP.sizePct / 100;
+    /* 高度里给边缘信息带留 24px，别让它把码图挤出可视区 */
+    var maxH = Math.max(72, stage.clientHeight - 20 - 24) * APP.sizePct / 100;
     /* 高密度时靠整数倍缩放会被"取整"卡住（例：只剩 1.9 px/格就只能按 1 px 画，
        白白丢掉一半分辨率），所以允许小数倍缩放，配合 pixelated 做最近邻放大 */
     cellDev = Math.max(0.9, Math.min(maxW / W, maxH / H) * dpr);
@@ -1431,11 +1619,26 @@ var CORE = (function () {
   function render() {
     if (!APP.frames || !APP.bytes) {
       ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, canvas.width, canvas.height || 1);
+      $('#edgeband').style.display = 'none';
       return;
     }
-    var f = APP.frames(APP.idx);
+    var slotT = APP.bandBig ? 0 : Math.floor((performance.now() - APP.bandT0) / APP.bandPeriod);
+    var f = APP.frames(APP.idx, slotT);
     CORE.drawGrid(ctx, f.grid, f.W, f.H, APP.colors, cellDev, 4);
     $('#iIdx').textContent = APP.idx + 1;
+    /* 边缘信息带：显示这一帧真正插进去的那一条，跟画面同源，不会错位 */
+    var band = $('#edgeband');
+    if (f.info && APP.infoItems && APP.infoItems.length) {
+      band.style.display = 'flex';
+      if (APP._bandRef !== f.info) {
+        APP._bandRef = f.info;
+        $('#ebTag').textContent = f.info.tag;
+        $('#ebVal').textContent = f.info.text;
+        $('#ebSeq').textContent = (f.info.seq + 1) + '/' + APP.bandN + ' · ' +
+          (APP.bandPeriod / 1000).toFixed(1) + 's';
+        $('#iBand').textContent = f.info.tag;
+      }
+    } else { band.style.display = 'none'; }
   }
 
   /* ---------- 播放 ---------- */
@@ -1465,6 +1668,134 @@ var CORE = (function () {
     if (!document.fullscreenElement) el.requestFullscreen && el.requestFullscreen();
     else document.exitFullscreen && document.exitFullscreen();
   };
+  /* ---------- 导出视频：把整段动画录成一个视频文件 ----------
+     为什么是实时录：MediaRecorder 的帧时间戳就是墙上时间，没有「更快」的办法。
+     所以用 canvas.captureStream(30) 采集，但每张码帧**停 66ms（≈15fps）**，
+     等于每张码帧至少被采样两次——合成器偶尔丢一拍也不会漏分片。
+     漏一帧 = 少一个分片，接收端就得靠下一轮循环补，所以宁可录慢一点。
+     录出来的文件直接丢进接收端的「上传视频」就能还原。 */
+  var EXP = { on: false, stop: null };
+
+  $('#btnExp').onclick = function () {
+    if (EXP.on) { EXP.stop && EXP.stop('已取消导出'); return; }
+    if (!APP.bytes || !APP.frames) { alert('先选一个文件，再导出它的动画'); return; }
+    if (!window.MediaRecorder || !canvas.captureStream) {
+      alert('这个浏览器不支持录制视频（Safari 需要 14.1+）。手机上走「上传视频」用原生相机录，反而更稳。');
+      return;
+    }
+    /* 视频是有损压缩，色度还要降到一半：每格像素太少时导出等于白导。
+       实测 60 版没问题、100 版基本解不回来，所以超过 60 先劝一句。 */
+    if (APP.v > 60) {
+      var px = (canvas.width / ((APP.W || 65) + 8)).toFixed(1);
+      if (!confirm('当前密度 ' + APP.v + ' 版，导出的视频里每格只有约 ' + px + ' px。\n' +
+        '视频压缩（4:2:0 色度抽样）之后很可能整片解不回来。\n\n' +
+        '建议先把密度降到 60 以下再导出——数据不变，只是每格更大更好认。\n\n仍要现在导出吗？')) return;
+    }
+    startExport();
+  };
+
+  function pickMime() {
+    var cands = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm',
+                 'video/mp4;codecs=avc1.42E01E', 'video/mp4'];
+    for (var i = 0; i < cands.length; i++) {
+      try { if (MediaRecorder.isTypeSupported(cands[i])) return cands[i]; } catch (e) { }
+    }
+    return '';
+  }
+
+  function startExport() {
+    var mime = pickMime();
+    if (!mime) { alert('这个浏览器没有可用的视频编码器'); return; }
+    var total = APP.total;
+    if (!total) return;
+    /* 导出一律**按码面原始分辨率**画到一块离屏画布上，跟屏幕上显示多大无关。
+       原因：编码器会把色度降到 4:2:0（宽高各减半），码面每格只有 3~4 px 时色彩就被抹平；
+       离屏这块给到更多 px/格，等于「导出的比屏幕上的更清楚」。画布宽上限 2560（再大编码器跟不上）。 */
+    var modW = (APP.W || 65) + 8, modH = (APP.H || 65) + 8;
+    var cellExp = Math.max(3, Math.min(16, Math.floor(2560 / Math.max(modW, modH))));
+    var cv2 = document.createElement('canvas');
+    cv2.width = modW * cellExp; cv2.height = modH * cellExp;
+    var cx2 = cv2.getContext('2d');
+
+    function drawNext(idx, slotT) {
+      var f = APP.frames(idx, slotT || 0);
+      CORE.drawGrid(cx2, f.grid, f.W, f.H, APP.colors, cellExp, 4);
+      APP.idx = idx;
+      render();                    /* 屏幕上同步走，看得见进度 */
+    }
+
+    /* 一张码帧停留多久，看实际画一张要多久：高密度一张要 100ms+，
+       硬按 66ms 走的话定时器根本追不上 → 有的码帧一笔带过、录像里直接缺帧。
+       所以先试画一张，按「至少两个采样周期」定节奏。 */
+    drawNext(0);
+    var one = performance.now();
+    drawNext(0);
+    one = performance.now() - one;
+    var HOLD_MS = Math.max(66, Math.min(500, Math.ceil(one * 2.4)));
+    var CAP_FPS = Math.max(10, Math.min(30, Math.round(2000 / HOLD_MS)));
+
+    /* 码面是高频图案，压缩比一高整片就被抹平：按 0.45 bit/像素/帧 给码率，上限 40 Mbps */
+    var bitrate = Math.min(40e6, Math.max(8e6, Math.round(cv2.width * cv2.height * CAP_FPS * 0.45)));
+    var stream, rec;
+    try {
+      stream = cv2.captureStream(CAP_FPS);
+      rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: bitrate });
+    } catch (e) {
+      alert('录制初始化失败：' + (e && e.message || e));
+      return;
+    }
+    var parts = [], i = 0, doneFrames = 0, timer = null, tail = null, wasPlaying = APP.playing;
+    EXP.on = true;
+    APP.playing = false;
+    $('#btnExp').textContent = '取消导出';
+    $('#btnPlay').disabled = true;
+
+    rec.ondataavailable = function (e) { if (e.data && e.data.size) parts.push(e.data); };
+    rec.onstop = function () {
+      if (timer) { clearInterval(timer); timer = null; }
+      if (tail) { clearTimeout(tail); tail = null; }
+      try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { }
+      EXP.on = false; EXP.stop = null;
+      $('#btnExp').textContent = '导出视频';
+      $('#btnPlay').disabled = false;
+      APP.playing = wasPlaying;
+      var ext = mime.indexOf('mp4') >= 0 ? '.mp4' : '.webm';
+      var blob = new Blob(parts, { type: mime.split(';')[0] });
+      if (!blob.size) { $('#iNote').textContent = '导出失败：编码器没产出数据，试试换个浏览器'; return; }
+      var name = (APP.name || 'lightgo') + ext;
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url; a.download = name;
+      a.click();                             /* 直接触发下载，省得再去点链接 */
+      $('#iNote').textContent = '已导出 ' + name + ' · ' + fmtBytes(blob.size) +
+        ' · ' + (doneFrames * HOLD_MS / 1000).toFixed(1) + 's / ' + doneFrames + ' 帧';
+      APP.idx = 0; render();
+    };
+
+    APP.idx = 0; drawNext(0, 0);
+    rec.start(250);
+    timer = setInterval(function () {
+      if (i >= total) {
+        clearInterval(timer); timer = null;
+        /* 尾巴留 400ms，保证最后一张被编码进去 */
+        tail = setTimeout(function () { try { rec.stop(); } catch (e) { } }, 400);
+        return;
+      }
+      drawNext(i % total, Math.floor(i * HOLD_MS / APP.bandPeriod));
+      doneFrames = i + 1; i++;
+      var left = Math.max(0, (total - doneFrames) * HOLD_MS / 1000);
+      $('#iNote').textContent = '导出中 ' + Math.round(doneFrames / total * 100) + '%（第 ' +
+        doneFrames + '/' + total + ' 帧，约剩 ' + left.toFixed(0) + 's · ' + cv2.width + '×' + cv2.height + '）';
+    }, HOLD_MS);
+
+    EXP.stop = function (msg) {
+      i = total;
+      if (timer) { clearInterval(timer); timer = null; }
+      try { rec.stop(); } catch (e) { }
+      if (msg) $('#iNote').textContent = msg;
+    };
+  }
+
   window.addEventListener('resize', function () { relayoutCanvas(); });
   window.addEventListener('keydown', function (e) {
     if (e.key === ' ' && $('#view-send').classList.contains('on')) {
@@ -1517,7 +1848,7 @@ var CORE = (function () {
      为什么不用快放：实测 2x 播丢 21% 帧、4x 播丢 74%（合成器只按刷新率呈现，快放必然跳帧）；
      改用 seek 逐帧虽然一帧不漏，但每次 seek 都要从上一个关键帧重解码，密码流上 130ms/帧，反而更慢。
      所以：老老实实 1x 跑，靠 mediaTime 去重，跑完一遍没齐就把视频从头再播一遍。 */
-  var VID_MAX = 1600;  /* 视频模式工作分辨率上限：高密度码必须靠分辨率，但 4K 源全尺寸解码太慢 */
+  var VID_MAX = 2560;  /* 视频模式工作分辨率上限：高密度码必须靠分辨率，离线解析也不赶时间 */
 
   function grab() {
     var vw = video.videoWidth, vh = video.videoHeight;
@@ -1618,7 +1949,8 @@ var CORE = (function () {
       if (fr) decodeAt(fr); else VIDEO.miss++;
 
       /* 解码跟不上就慢放，不要靠合成器丢帧：1x 播放丢帧等于丢数据 */
-      var want = VIDEO.avg > 26 ? Math.max(0.4, Math.min(1, 26 / VIDEO.avg)) : 1;
+      /* 高密度一帧要 200~500ms，慢放到 0.1x 也要跟得上：合成器一丢帧就是少一个分片 */
+      var want = VIDEO.avg > 26 ? Math.max(0.1, Math.min(1, 26 / VIDEO.avg)) : 1;
       if (Math.abs(video.playbackRate - want) > 0.04) { try { video.playbackRate = want; } catch (e) { } }
 
       if (curDone()) return finish("已收齐");
@@ -1774,6 +2106,67 @@ var CORE = (function () {
     }
   }
 
+  function utf8(buf) {
+    try { return new TextDecoder().decode(buf); } catch (e) { return ''; }
+  }
+  /* 兜底裁掉槽尾补的 0：老帧或长槽可能把 \0 当内容带回来 */
+  function trimZ(a) {
+    var n = a.length;
+    while (n > 0 && a[n - 1] === 0) n--;
+    return n === a.length ? a : a.subarray(0, n);
+  }
+  function catText(segs, n) {
+    var total = 0, i, off = 0;
+    for (i = 0; i < n; i++) total += segs[i] ? segs[i].length : 0;
+    var buf = new Uint8Array(total);
+    for (i = 0; i < n; i++) if (segs[i]) { buf.set(segs[i], off); off += segs[i].length; }
+    return utf8(buf);
+  }
+
+  /* ---- 边注累积 ----
+     每帧帧头后都挂着一条信息：1 文件名段 / 2 原始大小 / 3 哈希段 / 4 mime / 5 压缩标记。
+     一帧只带一条、2.5 秒换一条，所以扫几秒就能把文件名、大小、哈希摸清，
+     完全不用等动画循环到最后一帧。段号写在数据头两个字节里，攒齐再拼。 */
+  function absorbInfo(s, inf) {
+    if (!inf || !inf.t || !inf.d || !inf.d.length) return false;
+    var d = inf.d, i, got;
+    if (inf.t === 1) {
+      var cnt = d[0] || 1, seg = d[1] || 0;
+      if (seg >= cnt || cnt > 4) return false;
+      if (!s.inName || s.inNameCnt !== cnt) { s.inName = []; s.inNameCnt = cnt; s.inNameStr = null; }
+      s.inName[seg] = trimZ(d.subarray(2));
+      got = 0; for (i = 0; i < cnt; i++) if (s.inName[i]) got++;
+      if (got === cnt && !s.inNameStr) s.inNameStr = catText(s.inName, cnt);
+    } else if (inf.t === 2) {
+      var n = parseInt(utf8(d), 10);
+      if (n > 0) s.inSize = n;
+    } else if (inf.t === 3) {
+      var si = d[0] || 0;
+      if (si > 2) return false;
+      if (!s.inSha) s.inSha = [];
+      s.inSha[si] = utf8(d.subarray(2)).replace(/[^0-9a-f]/g, '');   /* 头 2 B = 段号 + 保留 */
+      var full = '';
+      for (i = 0; i < 3; i++) { if (!s.inSha[i]) { full = null; break; } full += s.inSha[i]; }
+      if (full && full.length >= 64) s.inShaStr = full.slice(0, 64);
+    } else if (inf.t === 4) {
+      s.inMime = utf8(trimZ(d)).replace(/[\u0000]+$/, '');
+    } else if (inf.t === 5) {
+      s.inGz = utf8(d).charAt(0) === '1';
+    } else return false;
+    return true;
+  }
+
+  /* 边注攒齐就地拼元数据：尾帧那条 V2 仍是权威来源，但扫不到也不至于一直挂着「未知」 */
+  function metaFromBand(s) {
+    if (s.meta || !s.inNameStr || !s.inShaStr || !s.inSize || s.inGz === undefined) return false;
+    s.meta = {
+      gz: !!s.inGz, h: s.inShaStr, s: s.inSize,
+      m: s.inMime || 'application/octet-stream', n: s.inNameStr, fromBand: true
+    };
+    finalize(s);
+    return true;
+  }
+
   function onFrame(res) {
     var s = REC.sessions[res.fid];
     if (!s) {
@@ -1787,6 +2180,9 @@ var CORE = (function () {
     }
     if (s.total !== res.total || s.chunk !== res.chunk) return;
 
+    /* 每帧带的边注先吃掉：文件名/大小/哈希就是这样几秒钟内就攒出来的 */
+    absorbInfo(s, res.info);
+
     REC.frames++;
     var now = performance.now();
     s.lastIdx = res.idx;
@@ -1797,8 +2193,16 @@ var CORE = (function () {
         try {
           var txt = new TextDecoder().decode(res.payload).replace(/[\u0000\s]+$/, '');
           var f = txt.split('|');
-          if (f.length >= 4 && f[0] === 'V1' && /^[0-9a-f]{64}$/.test(f[1])) {
-            s.meta = { h: f[1], s: parseInt(f[2], 10) || 0, m: f[3], n: f.slice(4).join('|') || ('file-' + res.fid) };
+          if (f.length >= 4 && f[0] === 'V2' && /^[0-9a-f]{64}$/.test(f[2])) {
+            /* V2|gz|sha|原始长度|mime|名字 */
+            s.meta = {
+              gz: f[1] === '1', h: f[2], s: parseInt(f[3], 10) || 0, m: f[4],
+              n: f.slice(5).join('|') || ('file-' + res.fid)
+            };
+            renderStats();
+            if (s.dataDone && !s.done) finalize(s);
+          } else if (f.length >= 4 && f[0] === 'V1' && /^[0-9a-f]{64}$/.test(f[1])) {
+            s.meta = { gz: false, h: f[1], s: parseInt(f[2], 10) || 0, m: f[3], n: f.slice(4).join('|') || ('file-' + res.fid) };
             renderStats();
             /* 数据先齐、元数据后到：等到了再收尾，不然文件名和哈希永远是「未知」 */
             if (s.dataDone && !s.done) finalize(s);
@@ -1812,9 +2216,11 @@ var CORE = (function () {
       while (REC.speedWin.length && now - REC.speedWin[0][0] > 2500) REC.speedWin.shift();
       if (s.got >= s.dataFrames && !s.done) {
         if (s.meta) finalize(s);
-        else { s.dataDone = true; s.dataDoneAt = now; }   /* 只差元数据帧，再等一会儿 */
+        else if (metaFromBand(s)) { }                   /* 边注已齐：直接收尾，不再等尾帧 */
+        else { s.dataDone = true; s.dataDoneAt = now; }  /* 只差元数据，再等一会儿 */
       }
     }
+    if (s.dataDone && !s.done && !s.meta) metaFromBand(s);
     renderStats();
   }
 
@@ -1825,9 +2231,43 @@ var CORE = (function () {
     var buf = new Uint8Array(size), off = 0;
     for (i = 0; i < s.dataFrames; i++) { if (s.chunks[i]) { buf.set(s.chunks[i], off); off += s.chunks[i].length; } }
     s.bytesBuf = buf;
+    if (s.meta && s.meta.gz) {
+      /* 压缩传输：先解压再校验，哈希永远对原始文件算 */
+      s.gzBusy = true;
+      $('#rst').textContent = '解压中…';
+      gunzip(buf).then(function (raw) {
+        if (!raw) { s.shaOK = false; finishFile(s, buf, true); }
+        else finishFile(s, raw, false);
+      });
+      return;
+    }
+    finishFile(s, buf, false);
+  }
+
+  function gunzip(buf) {
+    return new Promise(function (resolve) {
+      if (typeof DecompressionStream === 'undefined') return resolve(null);
+      try {
+        new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip')))
+          .arrayBuffer()
+          .then(function (ab) { resolve(new Uint8Array(ab)); })
+          .catch(function () { resolve(null); });
+      } catch (e) { resolve(null); }
+    });
+  }
+
+  function finishFile(s, buf, gzFailed) {
+    s.gzBusy = false;
+    if (gzFailed) {
+      /* 老浏览器没有 DecompressionStream：别把一堆压缩字节当成文件塞给用户 */
+      $('#rst').textContent = '解压失败';
+      $('#rerr').textContent = '这个文件是 gzip 压过的，当前浏览器解不开（需要浏览器支持 DecompressionStream，Safari 16.4+ / Chrome 80+）。';
+      renderStats();
+      return;
+    }
     var h = CORE.sha256(buf);
     s.calcHash = h;
-    s.shaOK = s.meta ? (s.meta.h === h) : null;
+    s.shaOK = gzFailed ? false : (s.meta ? (s.meta.h === h) : null);
     var name = (s.meta && s.meta.n) || ('file-' + s.fid + '.bin');
     var mime = (s.meta && s.m) || 'application/octet-stream';
     var blob = new Blob([buf], { type: mime || 'application/octet-stream' });
@@ -1844,7 +2284,7 @@ var CORE = (function () {
     var s = REC.sessions[REC.cur];
     if (!s) {
       $('#rp').textContent = '0%'; $('#rf').textContent = '— / —';
-      $('#rn').textContent = '未知'; $('#rh').textContent = '未知';
+      $('#rn').textContent = '未知'; $('#rsz').textContent = '未知'; $('#rh').textContent = '未知';
       $('#rs').textContent = '—'; $('#rfill').style.width = '0%';
       return;
     }
@@ -1852,14 +2292,19 @@ var CORE = (function () {
     $('#rfill').style.width = (s.done ? 100 : pct) + '%';
     $('#rp').textContent = (s.done ? 100 : Math.round(pct)) + '%';
     $('#rf').textContent = s.got + ' / ' + s.dataFrames + (s.lastIdx != null ? ' · 当前 #' + (s.lastIdx + 1) : '');
-    $('#rn').textContent = s.meta ? s.meta.n : '未知';
-    $('#rn').title = s.meta ? s.meta.n : '';
+    var bandName = (s.meta && s.meta.n) || s.inNameStr || '';
+    $('#rn').textContent = bandName || '未知';
+    $('#rn').title = bandName;
+    var sz = (s.meta && s.meta.s) || s.inSize || 0;
+    $('#rsz').textContent = sz ? fmtBytes(sz) : '未知';
 
     var now = performance.now();
-    /* 数据齐了但元数据帧一直没扫到：等 12 秒就先用占位文件名收尾，别把人卡在 99% */
+    /* 数据齐了但元数据一直没到：等 12 秒就先用占位文件名收尾，别把人卡在 99% */
     for (var sid in REC.sessions) {
       var ss = REC.sessions[sid];
-      if (ss.dataDone && !ss.done && now - ss.dataDoneAt > 12000) finalize(ss);
+      if (ss.dataDone && !ss.done && now - ss.dataDoneAt > 12000) {
+        if (!metaFromBand(ss)) finalize(ss);
+      }
     }
     while (REC.speedWin.length && now - REC.speedWin[0][0] > 2500) REC.speedWin.shift();
     var sb = 0, st = 0;
@@ -1871,18 +2316,22 @@ var CORE = (function () {
     var rh = $('#rh');
     rh.className = '';
     if (s.done) {
-      if (s.shaOK === true) { rh.textContent = '已知 · 校验通过'; rh.classList.add('ok'); }
+      if (s.shaOK === true) { rh.textContent = '已知 · 校验通过' + (s.meta && s.meta.fromBand ? '（边注）' : ''); rh.classList.add('ok'); }
       else if (s.shaOK === false) { rh.textContent = '校验失败'; rh.classList.add('bad'); }
+      else if (s.gzBusy) { rh.textContent = '解压中…'; rh.classList.add('warn'); }
       else { rh.textContent = '未知（缺元数据）'; rh.classList.add('warn'); }
-    } else if (s.meta) {
-      rh.textContent = '已知 · ' + s.meta.h.slice(0, 8) + '…';
-      rh.classList.add('warn');
-      rh.title = s.meta.h;
     } else {
-      rh.textContent = '未知';
-      rh.title = '等最后几帧的哈希帧；动画会循环，继续等即可';
+      var mh = (s.meta && s.meta.h) || s.inShaStr;
+      if (mh) {
+        rh.textContent = '已知 · ' + mh.slice(0, 8) + '…';
+        rh.classList.add('warn');
+        rh.title = mh;
+      } else {
+        rh.textContent = '未知';
+        rh.title = '哈希被拆成 3 段随帧插播，每 2.5 秒一段，扫几秒就会出来';
+      }
     }
-    if (!VIDEO.running) $('#rst').textContent = s.done ? '完成' : (s.meta ? '收集中' : '收集中（无元数据）');
+    if (!VIDEO.running) $('#rst').textContent = s.done ? '完成' : '收集中';
   }
 
   /* 定时刷新速度显示 */
